@@ -64,6 +64,52 @@ test('live sending rejects default/public senders and reserved sample recipients
  for(const donorEmail of ['donor@example.test','donor@example.invalid','donor@example.com','invalid','one@example.org,two@example.org'])await assert.rejects(()=>sendDonorAlert({...job,donorEmail},{env:live,client:mockClient()}),error=>isError(error,'invalid_recipient',false));
  const client=mockClient();await sendDonorAlert(job,{env:live,client});assert.deepEqual(client.calls[0].payload.to,[job.donorEmail]);
 });
+test('local real-inbox tests require an explicit valid allowlist and never run in production',()=>{
+ const local={...live,BLOODLINK_APP_URL:'http://127.0.0.1:3000',RESEND_LOCAL_TEST_RECIPIENTS:job.donorEmail};
+ for(const url of ['http://127.0.0.1:3000','https://localhost:3000','http://[::1]:3000']){
+  const config=getEmailConfig({...local,BLOODLINK_APP_URL:url,NODE_ENV:'development'});
+  assert.equal(config.localTest,true);assert.deepEqual(config.localTestRecipients,[job.donorEmail]);
+  assert.throws(()=>getEmailConfig({...local,BLOODLINK_APP_URL:url,NODE_ENV:'production'}),EmailConfigurationError);
+  assert.throws(()=>getEmailConfig({...local,BLOODLINK_APP_URL:url,RESEND_LOCAL_TEST_RECIPIENTS:undefined}),EmailConfigurationError);
+ }
+ for(const value of ['', ' ', ',', 'missing-at', 'one@example.test', job.donorEmail+',', job.donorEmail+'\n'])assert.throws(()=>getEmailConfig({...local,RESEND_LOCAL_TEST_RECIPIENTS:value}),EmailConfigurationError);
+ for(const url of ['http://public.example.org','http://localhost.attacker.example.org','https://user:password@localhost:3000','http://127.0.0.1:3000?key=private','file://localhost/test'])assert.throws(()=>getEmailConfig({...local,BLOODLINK_APP_URL:url}),EmailConfigurationError);
+});
+test('local real-inbox tests send only to allowlisted recipients and clearly mark the subject',async()=>{
+ const local={...live,BLOODLINK_APP_URL:'http://127.0.0.1:3000',RESEND_LOCAL_TEST_RECIPIENTS:' '+job.donorEmail.toUpperCase()+', other-owner@outlook.com '};
+ const client=mockClient();await sendDonorAlert(job,{env:local,client});
+ assert.deepEqual(client.calls[0].payload.to,[job.donorEmail]);assert.match(client.calls[0].payload.subject,/^BloodLink test — /);
+ assert.equal(client.calls[0].payload.template.variables.DASHBOARD_URL,'http://127.0.0.1:3000/dashboard/requests');
+ assert.throws(()=>prepareDonorAlert({...job,donorEmail:'unlisted@gmail.com'},{env:local}),error=>isError(error,'local_test_recipient_not_allowed',false));
+ await assert.rejects(()=>sendDonorAlert({...job,donorEmail:'unlisted@gmail.com'},{env:local,client}),error=>isError(error,'local_test_recipient_not_allowed',false));
+ assert.equal(client.calls.length,1);
+});
+test('stored local test snapshots cannot bypass the current allowlist, test subject or loopback URL',async()=>{
+ const local={...live,BLOODLINK_APP_URL:'http://127.0.0.1:3000',RESEND_LOCAL_TEST_RECIPIENTS:job.donorEmail};
+ const {payload}=prepareDonorAlert(job,{env:local}),client=mockClient();
+ await sendDonorAlert({...job,deliveryPayload:structuredClone(payload)},{env:local,client});
+ assert.deepEqual(client.calls[0].payload,payload);
+ for(const poisoned of [
+  {...payload,to:['unlisted@gmail.com']},
+  {...payload,subject:'A matching blood request is waiting for you'},
+  {...payload,template:{...payload.template,variables:{...payload.template.variables,DASHBOARD_URL:'https://public.example.org/dashboard/requests'}}},
+  {...payload,template:{...payload.template,variables:{...payload.template.variables,DASHBOARD_URL:'http://public.example.org/dashboard/requests'}}},
+ ])await assert.rejects(()=>sendDonorAlert({...job,deliveryPayload:poisoned},{env:local,client}),error=>error instanceof EmailDeliveryError||error instanceof EmailConfigurationError);
+ await assert.rejects(()=>sendDonorAlert({...job,deliveryPayload:payload},{env:{...local,RESEND_LOCAL_TEST_RECIPIENTS:'other-owner@outlook.com'},client}),error=>isError(error,'local_test_recipient_not_allowed',false));
+ await assert.rejects(()=>sendDonorAlert({...job,deliveryPayload:payload},{env:{...local,NODE_ENV:'production'},client}),EmailConfigurationError);
+ await assert.rejects(()=>sendDonorAlert({...job,deliveryPayload:payload},{env:live,client}),EmailDeliveryError);
+ assert.equal(client.calls.length,1);
+});
+test('public HTTPS live delivery keeps its existing behavior even with a local test allowlist',async()=>{
+ const client=mockClient();await sendDonorAlert(job,{env:{...live,NODE_ENV:'production',RESEND_LOCAL_TEST_RECIPIENTS:'different-owner@gmail.com'},client});
+ assert.deepEqual(client.calls[0].payload.to,[job.donorEmail]);assert.equal(client.calls[0].payload.subject,'A matching blood request is waiting for you');
+ assert.equal(client.calls[0].payload.template.variables.DASHBOARD_URL,'https://bloodlink.example.org/dashboard/requests');
+});
+test('simulated test mode still shields real addresses when a local allowlist is configured',async()=>{
+ const client=mockClient();await sendDonorAlert(job,{env:{...env,RESEND_LOCAL_TEST_RECIPIENTS:job.donorEmail},client});
+ assert.deepEqual(client.calls[0].payload.to,['delivered@resend.dev']);assert.equal(client.calls[0].payload.subject,'A matching blood request is waiting for you');
+ assert.equal(client.calls[0].payload.from,'BloodLink <onboarding@resend.dev>');
+});
 test('queued payload snapshots preserve the original message across profile/config changes',async()=>{
  const {mode,payload}=prepareDonorAlert(job,{env});assert.equal(mode,'test');
  const client=mockClient();const queued={...job,donorName:'A later profile name',hospital:'A later hospital',deliveryPayload:structuredClone(payload)};

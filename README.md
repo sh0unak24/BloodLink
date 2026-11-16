@@ -138,7 +138,7 @@ npm run dev -- --port 3001
 
 ## Donor-request email alerts
 
-Email is optional. A fresh installation has `RESEND_EMAIL_MODE=off`, so in-app alerts work without an email account or API key. The current local setup uses **test mode**: all emails go to Resend's simulated `delivered@resend.dev` address. They do not reach donors' inboxes.
+Email is optional. A fresh installation has `RESEND_EMAIL_MODE=off`, so in-app alerts work without an email account or API key. In **test mode**, all emails go to Resend's simulated `delivered@resend.dev` address. They do not reach donors' inboxes.
 
 The email contains the blood group, matching location and hospital, with a link to the signed-in dashboard. It does not include patient details or either person's phone number. Accepting or declining still happens inside BloodLink.
 
@@ -152,6 +152,7 @@ The server-only settings in `.env.local` are:
 | `RESEND_FROM` | Your sender address; test mode always uses `BloodLink <onboarding@resend.dev>` |
 | `RESEND_TEST_TO` | A simulated Resend recipient, defaulting to `delivered@resend.dev` |
 | `BLOODLINK_APP_URL` | Website URL used for the dashboard link |
+| `RESEND_LOCAL_TEST_RECIPIENTS` | Optional comma-separated allowlist of real inboxes you own, for restricted local testing outside production |
 
 The hosted template requires these exact variables: `DONOR_NAME`, `BLOOD_GROUP`, `CITY`, `LOCALITY`, `HOSPITAL` and `DASHBOARD_URL`. The template's HTML lives in Resend and can be updated there without changing the application.
 
@@ -168,6 +169,14 @@ Only new matching requests create email jobs. Existing alerts are not emailed wh
 Jobs are stored in `bloodlink.notification_emails`. An `accepted` status means Resend accepted the message, **not** that it reached an inbox. Check delivery status in the Resend dashboard; delivery webhooks are not connected yet.
 
 To email real donors, first verify a domain you own in Resend. A personal Gmail address cannot be used to verify `gmail.com`. Use a sender on your verified domain, a sending-only key restricted to that domain, a public HTTPS `BLOODLINK_APP_URL`, and then set `RESEND_EMAIL_MODE=live`. Test jobs cannot turn into live emails when the mode changes. Configure delivery-event handling and recipient verification before enabling real donor alerts.
+
+### Test delivery to your own inboxes locally
+
+To check real email delivery while the website is still local, use `RESEND_EMAIL_MODE=live`, your verified sender and published template, and a loopback `BLOODLINK_APP_URL` such as `http://127.0.0.1:3000`. Set `RESEND_LOCAL_TEST_RECIPIENTS` to a comma-separated list of real email addresses you own. Run the app and worker outside production, then create a new matching request.
+
+This restricted test checks the recipient allowlist both when preparing alerts and before sending stored messages. Addresses outside the list cannot receive local test emails. Subjects start with **BloodLink test —**. The dashboard link opens the local app, so it works only on the computer running BloodLink; this does not publish the website.
+
+Leave `RESEND_LOCAL_TEST_RECIPIENTS` blank for normal use. Production live email always rejects local dashboard links, even when an allowlist is present. Public live email continues to require HTTPS, and `test` mode continues to use simulated Resend recipients.
 
 ## Main pages
 

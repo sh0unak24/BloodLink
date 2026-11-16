@@ -9,6 +9,7 @@ try{
   console.log('Sender:',config.from);
   console.log('Hosted template:',config.templateId);
   console.log('Dashboard link:',config.dashboardUrl);
+  if(config.localTest)console.log(`Restricted local email test: ${config.localTestRecipients.length} approved inboxes. Subjects are marked as tests; links open the local app.`);
   if(config.mode==='test')console.log('All alerts go to the simulated recipient:',config.testTo);
   console.log('Configuration is valid. This check does not send an email or verify provider delivery.');
  }
