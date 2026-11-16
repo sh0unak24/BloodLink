@@ -1,0 +1,25 @@
+{
+  "name": "bloodlink",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "next build",
+    "start": "next start --hostname 127.0.0.1",
+    "worker": "node --env-file=.env.local scripts/worker.mjs",
+    "email:check": "node --env-file=.env.local scripts/email-check.mjs",
+    "test": "node --env-file=.env.local --test --test-concurrency=1 scripts/*.test.mjs",
+    "test:origin": "node --env-file=.env.local --test scripts/origin.test.mjs scripts/origin.api.test.mjs"
+  },
+  "dependencies": {
+    "next": "^15.5.0",
+    "pg": "^8.16.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "resend": "6.37.0"
+  },
+  "type": "module",
+  "overrides": {
+    "postcss": "^8.5.12"
+  }
+}

@@ -1,0 +1,18 @@
+.bl-donation-progress{min-width:0;margin:18px 0;padding:16px;border:1px solid var(--line);border-radius:8px;background:var(--surface-soft);color:var(--ink)}
+.bl-donation-progress-counts{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.bl-donation-progress-counts strong{font-size:13px;line-height:1.7;font-weight:600;color:var(--burgundy)}
+.bl-donation-progress-counts>span{font-size:12px;line-height:1.8;color:var(--sage-dark)}
+.bl-donation-progress-track{height:8px;margin:12px 0;border-radius:999px;background:var(--surface);overflow:hidden;border:1px solid var(--line)}
+.bl-donation-progress-track>span{display:block;height:100%;border-radius:inherit;background:var(--burgundy);transition:width .25s ease}
+.bl-donation-progress .bl-donation-progress-note{font-size:11px!important;line-height:1.8!important;color:var(--muted)!important;margin:8px 0 0!important}
+.bl-donation-progress-complete{background:var(--surface-sage)}
+.bl-donation-progress-complete .bl-donation-progress-track>span{background:var(--sage-dark)}
+.bl-donation-progress-compact{padding:13px;margin:16px 0}
+.bl-donation-progress-compact .bl-donation-progress-counts{display:grid;gap:2px}
+.bl-donation-progress-compact .bl-donation-progress-counts strong{font-size:12px}
+.bl-donation-progress-compact .bl-donation-progress-counts>span{font-size:11px}
+.bl-donation-progress-compact .bl-donation-progress-note{font-size:10px!important}
+.bl-donation-progress-unknown{padding:10px 13px}
+.bl-donation-progress-unknown p{font-size:11px!important;line-height:1.8!important;color:var(--muted)!important;margin:0!important}
+@media(max-width:560px){.bl-donation-progress{padding:13px}.bl-donation-progress-counts{display:grid;gap:3px}.bl-donation-progress-counts strong{font-size:12px}.bl-donation-progress-counts>span{font-size:11px}}
+@media(prefers-reduced-motion:reduce){.bl-donation-progress-track>span{transition:none}}

@@ -1,0 +1,36 @@
+{
+  "date": "2026-11-16",
+  "productionBuild": "passed",
+  "integrationChecks": {
+    "passed": 45,
+    "total": 45
+  },
+  "pureChecks": {
+    "passed": 54,
+    "total": 54
+  },
+  "note": "The initial combined run passed 98 of 99; a sign-in text assertion was updated after a wording change. The final pure test run passed all 54 checks. All 45 integration checks passed in the combined run.",
+  "browserChecks": [
+    "anonymous request and dashboard redirect to requester sign-in",
+    "requester signup continues to request form",
+    "manual coordinates and hospital request creation",
+    "accepted donor contact visible only to requester",
+    "acceptance does not count as completed donation",
+    "confirm receipt updates progress from 0/3 to 1/3 with 2 remaining",
+    "undo restores 0/3",
+    "close request moves it to Closed view",
+    "signout protects dashboard",
+    "requester sign-in restores account-owned history",
+    "375px viewport has no horizontal overflow"
+  ],
+  "emailSending": "disabled",
+  "temporaryPreviewData": "removed",
+  "originalBrowserRequestsPreserved": 15,
+  "remainingDatabaseTotals": {
+    "accounts": 16,
+    "donors": 16,
+    "requests": 17
+  },
+  "confirmedDonationsAfterCleanup": 0,
+  "temporaryEmailSchemasAfterCleanup": 0
+}

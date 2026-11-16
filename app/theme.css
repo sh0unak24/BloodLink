@@ -1,0 +1,22 @@
+:root {
+  --beige: #E8D2B5;
+  --sage: #A5A79B;
+  --burgundy: #590907;
+  --surface: #F6EDE1;
+  --surface-soft: #EFE0CC;
+  --surface-sage: #D8D8CD;
+  --sage-dark: #53584B;
+  --ink: #352D27;
+  --muted: #62594D;
+  --line: #B9AD9C;
+  --border-strong: #7B7D70;
+  --focus: #590907;
+  --accent-soft: #E1C4B0;
+  --on-burgundy: #F6EDE1;
+  --burgundy-hover: #3E0605;
+  --red: var(--burgundy);
+  --cream: var(--beige);
+  --green: var(--surface-sage);
+}
+
+::selection { background: var(--burgundy); color: var(--beige); }

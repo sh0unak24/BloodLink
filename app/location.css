@@ -1,0 +1,22 @@
+.bl-location-picker{min-width:0;padding:18px;border:1px solid var(--line);border-radius:10px;background:var(--surface-soft);color:var(--ink)}
+.bl-location-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:14px;font-weight:600;line-height:1.6}
+.bl-location-heading small{color:var(--muted);font-size:11px;font-weight:400}
+.bl-location-picker>p{margin:8px 0 14px;font-size:13px;line-height:1.8;color:var(--muted)}
+.bl-location-actions{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.bl-location-button{display:inline-flex;align-items:center;justify-content:center;gap:9px;min-height:46px;padding:10px 15px;border:1px solid var(--burgundy);border-radius:7px;background:var(--surface);color:var(--burgundy);font-size:13px;font-weight:600;line-height:1.6}
+.bl-location-button:hover:not(:disabled){background:var(--burgundy);color:var(--on-burgundy)}
+.bl-location-button svg{width:19px;height:19px;flex:0 0 19px}
+.bl-location-clear{min-height:44px;border:0;background:transparent;color:var(--burgundy);padding:7px 0;font-size:12px;text-decoration:underline;text-underline-offset:3px}
+.bl-location-status{display:block;margin-top:12px;font-size:12px;line-height:1.8;color:var(--muted)}
+.bl-location-status-saved{color:var(--sage-dark);font-weight:600}
+.bl-location-error{display:block;color:var(--burgundy);font-size:12px;line-height:1.7;margin-top:9px}
+.bl-location-manual-toggle{display:block;min-height:44px;margin-top:6px;padding:7px 0;border:0;background:transparent;color:var(--burgundy);font-size:12px;text-align:left;text-decoration:underline;text-underline-offset:3px}
+.bl-location-manual{padding-top:4px}
+.bl-location-manual>p{margin:0 0 14px;color:var(--muted);font-size:12px;line-height:1.8}
+.bl-location-coordinates{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.bl-location-picker .bl-location-coordinate{display:flex;min-width:0;flex-direction:column;gap:7px;margin:0;color:var(--ink);font-size:12px;font-weight:600}
+.bl-location-picker .bl-location-coordinate input{width:100%;min-width:0;min-height:46px;margin:0;padding:11px 12px;border:1px solid var(--line);border-radius:7px;background:var(--surface);color:var(--ink);font-size:14px;line-height:1.6}
+.bl-location-picker .bl-location-coordinate input[aria-invalid=true]{border-color:var(--burgundy)}
+.bl-location-coordinate small{color:var(--muted);font-size:11px;font-weight:400;line-height:1.6}
+.request-location-needed{font-size:12px!important;line-height:1.8!important;color:var(--burgundy)!important}
+@media(max-width:560px){.bl-location-picker{padding:15px}.bl-location-heading{font-size:13px}.bl-location-actions{gap:10px}.bl-location-button{font-size:12px;min-height:46px}}
