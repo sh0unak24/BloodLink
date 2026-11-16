@@ -8,8 +8,9 @@
     "start": "next start --hostname 127.0.0.1",
     "worker": "node --env-file=.env.local scripts/worker.mjs",
     "email:check": "node --env-file=.env.local scripts/email-check.mjs",
-    "test": "node --env-file=.env.local --test --test-concurrency=1 scripts/*.test.mjs",
-    "test:origin": "node --env-file=.env.local --test scripts/origin.test.mjs scripts/origin.api.test.mjs"
+    "test": "node --env-file-if-exists=.env.local --test --test-concurrency=1 scripts/*.test.mjs",
+    "test:origin": "node --env-file-if-exists=.env.local --test scripts/origin.test.mjs scripts/origin.api.test.mjs",
+    "test:ci": "node scripts/ci-test.mjs"
   },
   "dependencies": {
     "next": "^15.5.0",

@@ -1,0 +1,61 @@
+name: BloodLink CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build and test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      NEXT_TELEMETRY_DISABLED: '1'
+      # Disposable service credentials. No Neon or email secrets are used in CI.
+      DATABASE_URL: postgresql://bloodlink:bloodlink_ci@127.0.0.1:5432/bloodlink_ci
+      RESEND_EMAIL_MODE: 'off'
+      COOKIE_SECURE: 'false'
+    services:
+      postgis:
+        image: postgis/postgis:17-3.7
+        env:
+          POSTGRES_USER: bloodlink
+          POSTGRES_PASSWORD: bloodlink_ci
+          POSTGRES_DB: bloodlink_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U bloodlink -d bloodlink_ci"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Build production app
+        run: npm run build
+
+      - name: Run all tests against the temporary database
+        run: npm run test:ci

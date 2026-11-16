@@ -98,7 +98,7 @@ The landing page includes scroll animations and supports reduced-motion preferen
 
 ## Run the project locally
 
-You need **Node.js 20.9 or newer**, npm and a PostgreSQL database connection with permission to enable PostGIS. Neon supports this extension.
+Use **Node.js 24**, matching the CI pipeline, plus npm and a PostgreSQL database connection with permission to enable PostGIS. Neon supports this extension.
 
 ### 1. Install dependencies
 
@@ -213,6 +213,26 @@ npm run build
 ```
 
 To run that build, use `npm start` for the website and `npm run worker` in a separate terminal. When serving through HTTPS, set `COOKIE_SECURE=true` in the environment.
+
+## Continuous integration
+
+GitHub Actions runs **BloodLink CI** for pull requests targeting `main`, pushes to `main`, and manual runs from the repository's **Actions** tab.
+
+The pipeline:
+
+1. Installs the locked dependencies with `npm ci` on Node.js 24.
+2. Creates the production build.
+3. Starts the built website and waits for both the app and database to respond.
+4. Runs the full test suite against a fresh PostgreSQL/PostGIS service.
+5. Stops the test server and discards the temporary database when the job finishes.
+
+No repository secrets are needed. CI does not use the Neon connection or email credentials. Email delivery is disabled, and the notification worker is not started because the tests control notification delivery themselves. Tests run sequentially so their nearby donor fixtures do not interfere with each other.
+
+The workflow lives in **.github/workflows/ci.yml**. It uses a read-only repository token, pinned GitHub action revisions, a 20-minute job limit, and cancellation of superseded runs. The database is a [GitHub Actions service container](https://docs.github.com/en/actions/tutorials/use-containerized-services/create-postgresql-service-containers) using the maintained [PostGIS image](https://github.com/postgis/docker-postgis).
+
+For an equivalent local run, build the app and run `npm run test:ci` with an explicit `DATABASE_URL` for a disposable local database named **bloodlink_ci**. The database must have PostGIS available. The runner starts its own production server on port 3000; set `CI_PORT` if that port is occupied. It deliberately refuses remote database hosts and other database names, and never loads `.env.local` as its test configuration.
+
+After the first successful GitHub run, **Build and test** can be selected as a required status check in the repository's branch protection settings. CI reports failures; merge blocking depends on that setting. Automated deployment is not configured yet, as agreed. It can be added when hosting is ready.
 
 ## Current limitations
 
