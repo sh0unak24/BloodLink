@@ -56,7 +56,7 @@ Use an HTTPS listener on port 443 with your ACM certificate, forwarding to an HT
 
 Allow the app's EC2 port only from the load balancer's security group. Do not expose port 3000 publicly. Preserve the original Host and load balancer protocol headers so same-origin checks continue to work. The app does not accept a foreign browser origin just because a forwarded host header matches it.
 
-Set the target health check to `GET /api/public`, expected status `200`. This checks the app and database together; it returns `503` when the database is unavailable. The endpoint returns aggregate counts only. Allow enough startup grace for the first database connection and schema check. A healthy target does not verify worker operation or email delivery; monitor those separately.
+Set the target health check to `GET /healthy`, expected status `200`. It returns `{"status":"ok"}` without authentication or a database connection, so it checks that the web service is running. It is not cached and does not create a session. To check database connectivity separately, `GET /api/public` returns aggregate counts and gives `503` when the database is unavailable. Monitor the database, worker and email delivery separately.
 
 See [AWS target group documentation](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-target-groups.html) and [Next.js self-hosting guidance](https://nextjs.org/docs/app/guides/self-hosting).
 

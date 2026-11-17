@@ -4,6 +4,12 @@ import {randomUUID} from 'node:crypto';
 import http from 'node:http';
 import {db,disconnect} from '../lib/db.mjs';
 import {base,client,success,cleanup} from './test-client.mjs';
+test('/healthy is public, uncached and supports load-balancer GET and HEAD checks',async()=>{
+ const response=await fetch(base+'/healthy');
+ assert.equal(response.status,200);assert.equal(response.headers.get('cache-control'),'no-store');
+ assert.deepEqual(await response.json(),{status:'ok'});assert.deepEqual(response.headers.getSetCookie(),[]);
+ const head=await fetch(base+'/healthy',{method:'HEAD'});assert.equal(head.status,200);assert.equal(await head.text(),'');
+});
 test('the production server accepts ALB HTTPS headers while rejecting foreign origins and oversized JSON',async()=>{
  async function send(body,extra={}){
   return new Promise((resolve,reject)=>{
