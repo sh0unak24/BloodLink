@@ -48,11 +48,11 @@ export default function RequesterDashboard(){
   <header className="rq-header">
    <Link className="rq-brand" href="/requester"><span aria-hidden="true">♥</span> BloodLink<span aria-hidden="true">.</span></Link>
    <span className="rq-workspace-label">Requester workspace</span>
-   <div className="rq-account"><span className="rq-account-name">{account?.name}<small>Private account</small></span><button className="rq-button rq-button-quiet" type="button" disabled={busy} onClick={signout}>Sign out</button></div>
+   <div className="rq-account"><span className="rq-account-avatar" aria-hidden="true">{account?.name?.slice(0,1).toUpperCase()}</span><span className="rq-account-name">{account?.name}<small>Private account</small></span><button className="rq-button rq-button-quiet" type="button" disabled={busy} onClick={signout}>Sign out</button></div>
   </header>
   <main className="rq-main" id="requester-main">
    <div className="rq-breadcrumb"><Link href="/">BloodLink</Link><span aria-hidden="true">/</span>Your requests</div>
-   <div className="rq-intro"><div><span className="rq-eyebrow">YOUR REQUESTER DASHBOARD</span><h1>A clearer view.<br/><em>A closer connection.</em></h1><p>Follow your requests, coordinate with willing donors, and confirm each donation received.</p></div><Link className="rq-button rq-button-primary rq-new-request" href="/request"><Icon name="plus"/> New blood request</Link></div>
+   <div className="rq-intro"><div><span className="rq-eyebrow">YOUR REQUESTER DASHBOARD</span><h1>Your blood requests.</h1><p>Track responses, coordinate with donors, and confirm donations received.</p></div><Link className="rq-button rq-button-primary rq-new-request" href="/request"><Icon name="plus"/> New blood request</Link></div>
    {notice&&<div className="rq-notice" role="status"><Icon name="check"/><p>{notice}</p><button type="button" onClick={()=>setNotice('')} aria-label="Dismiss notification">×</button></div>}
    {error&&<div className="rq-notice rq-notice-error" role="alert"><p>{error}</p><button className="rq-button rq-button-quiet" type="button" disabled={busy} onClick={load}>Refresh requests</button></div>}
    {busy&&<LoadingState compact className="rq-saving" title="Updating your workspace…" message=""/>}
@@ -78,7 +78,7 @@ export function RequesterOverview({requests=[],connections=[],filter='active',se
    <Summary value={hasUnknownRemaining?'—':remaining} label="Donations still needed" hint={hasUnknownRemaining?'Some active targets are unspecified':'Across active requests'}/>
   </section>
   <section className="rq-request-list" aria-labelledby="rq-requests-heading">
-   <div className="rq-section-heading"><div><span className="rq-eyebrow">EVERY CONNECTION COUNTS</span><h2 id="rq-requests-heading">Your blood requests</h2></div><span className="rq-live-note"><i aria-hidden="true"/> Updates automatically</span></div>
+   <div className="rq-section-heading"><div><h2 id="rq-requests-heading">Request history</h2><p>Every response and donation, in one place.</p></div><span className="rq-live-note"><i aria-hidden="true"/> Updates automatically</span></div>
    <div className="rq-filters" role="group" aria-label="Filter your requests">{[['active','Active'],['fulfilled','Target reached'],['closed','Closed'],['all','All requests']].map(([key,label])=><button type="button" key={key} aria-pressed={filter===key} onClick={()=>setFilter(key)}>{label}<span>{states[key].length}</span></button>)}</div>
    {visible.length?<div className="rq-cards">{visible.map(request=><RequesterRequestCard key={request.id} request={request} connections={connections.filter(c=>c.request_id===request.id)} busy={busy} action={action}/>)}</div>:<div className="rq-empty"><Icon name="heart"/><h3>{requests.length?'No requests in this view.':'Your first connection starts here.'}</h3><p>{requests.length?'Switch to another view to see your other requests.':'Create a request for yourself, a hospital, or a blood bank. We’ll look for matching donors within 10 km of the request location.'}</p>{!requests.length&&<Link className="rq-button rq-button-primary" href="/request">Create a blood request <Icon name="arrow"/></Link>}</div>}
   </section>

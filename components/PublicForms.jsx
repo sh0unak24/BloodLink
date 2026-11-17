@@ -1,9 +1,9 @@
 'use client';
 
-import {useEffect,useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
 import LoadingState from './LoadingState.jsx';
 import LocationPicker from './LocationPicker.jsx';
-import {groups,requesterTypes} from '../lib/validation.mjs';
+import {groups,requesterTypes,validateFields} from '../lib/validation.mjs';
 
 function Icon({name,...props}){
  const paths={
@@ -45,15 +45,45 @@ const content={
  signin:{eyebrow:'YOUR DONOR SPACE',title:<>Good to have<br/>{' '}<em>you back.</em></>,description:'Your community is here. Sign in to view matching requests and manage your availability.',panel:'Sign in to BloodLink',intro:'Enter the email and password you registered with.',label:'PRIVATE DONOR SIGN IN',points:[]},
  requester:{eyebrow:'YOUR REQUESTER SPACE',title:<>A little support.<br/>{' '}<em>When it matters.</em></>,description:'Create one account to request blood as an individual, hospital or blood bank, and keep track of every connection.',panel:'Create your requester account',intro:'Start with your account. Add the blood group, units and location when you create a request.',label:'PRIVATE REQUESTER ACCOUNT',points:[['check','Keep track in one place','See your requests, donor responses and confirmed donations.'],['lock','Your requests stay private','Only matching nearby donors receive alerts.']]},
 };
+const firstStepFields={donor:['name','email','phone','password','confirmPassword'],request:['requester_type','phone','hospital','blood','units_required']};
 
 export default function PublicForms({kind,accountRole='donor',ready,busy,errors={},error,loadError,onSubmit,onNavigate}){
  const [location,setLocation]=useState(null),[locating,setLocating]=useState(false);
- useEffect(()=>{setLocation(null);setLocating(false)},[kind]);
+ const [step,setStep]=useState(0),[stepErrors,setStepErrors]=useState({}),[focusTarget,setFocusTarget]=useState(null);
+ const formRef=useRef(null);
+ const twoSteps=kind==='donor'||kind==='request';
+ useEffect(()=>{setLocation(null);setLocating(false);setStep(0);setStepErrors({});setFocusTarget(null)},[kind]);
+ function revealErrors(nextErrors){
+  const name=Array.from(formRef.current?.elements||[]).find(input=>nextErrors[input.name]&&input.type!=='hidden')?.name||Object.keys(nextErrors)[0];
+  if(!name)return;
+  if(twoSteps)setStep(firstStepFields[kind].includes(name)?0:1);
+  setFocusTarget(name);
+ }
+ useEffect(()=>{if(Object.keys(errors).length){setStepErrors({});revealErrors(errors)}},[errors,kind]);
+ useEffect(()=>{
+  if(!focusTarget)return;
+  Array.from(formRef.current?.elements||[]).find(input=>input.name===focusTarget&&input.type!=='hidden')?.focus();
+  setFocusTarget(null);
+ },[step,focusTarget]);
  const requesterAuth=accountRole==='requester';
  const copy=kind==='signin'&&requesterAuth?{...content.signin,eyebrow:'YOUR REQUESTER SPACE',description:'Sign in to track your blood requests, coordinate with willing donors and confirm received donations.',label:'PRIVATE REQUESTER SIGN IN'}:content[kind];
  const signup=kind==='donor'||kind==='requester';
- const errorFor=name=>errors[name];
+ const shownErrors={...errors,...stepErrors};
+ const errorFor=name=>shownErrors[name];
+ const stepError=Object.values(stepErrors).some(Boolean)?'Please check the highlighted fields before continuing.':'';
  const prefix='bl-'+kind+'-';
+ function submit(event){
+  if(twoSteps&&step===0){
+   event.preventDefault();
+   const data=Object.fromEntries(new FormData(event.currentTarget));
+   const checked=validateFields(data,firstStepFields[kind].filter(name=>name!=='confirmPassword'));
+   if(kind==='donor'&&data.password!==data.confirmPassword)checked.confirmPassword='Your passwords do not match.';
+   setStepErrors(checked);
+   if(Object.keys(checked).length){revealErrors(checked);return;}
+   setStep(1);setFocusTarget(kind==='donor'?'blood':'city');return;
+  }
+  return onSubmit(event,signup?'auth/signup':kind==='signin'?'auth/signin':'requests');
+ }
  function field(name,label,props={}){
   const {hint,full,...input}=props;
   return <Field key={name} id={prefix+name} label={label} hint={hint} error={errorFor(name)} full={full}>
@@ -80,8 +110,9 @@ export default function PublicForms({kind,accountRole='donor',ready,busy,errors=
     <div className="bl-form-panel-top"><span className="bl-form-step-label">{copy.label}</span><span className="bl-form-panel-mark"><Icon name={kind==='signin'?'lock':kind==='request'?'pin':'heart'}/></span></div>
     <div className="bl-form-panel-heading"><h2>{copy.panel}</h2><p>{copy.intro}</p></div>
     {kind!=='request'&&<div className="bl-auth-choice" role="group" aria-label={signup?'Choose account type':'Choose sign-in workspace'}><button type="button" aria-pressed={!requesterAuth} disabled={busy} onClick={()=>onNavigate('donorAuth')}>I’m a donor</button><button type="button" aria-pressed={requesterAuth} disabled={busy} onClick={()=>onNavigate('requesterAuth')}>I need blood</button></div>}
+    {twoSteps&&<ol className="bl-form-progress" aria-label="Form progress">{(kind==='donor'?['Account','Donor details']:['Requirement','Location']).map((label,index)=><li key={label} aria-current={step===index?'step':undefined}><span aria-hidden="true">{index+1}</span><span>{label}</span></li>)}</ol>}
     {!ready&&!error&&!loadError&&<LoadingState compact title="Getting things ready" message="Checking your secure connection…"/>}
-    <form className="bl-entry-form" noValidate onSubmit={event=>onSubmit(event,signup?'auth/signup':kind==='signin'?'auth/signin':'requests')} aria-busy={busy||locating} onReset={()=>setLocation(null)}>
+    <form ref={formRef} className="bl-entry-form" noValidate onSubmit={submit} aria-busy={busy||locating} onReset={()=>{setLocation(null);setStep(0);setStepErrors({})}} onInput={event=>{const name=event.target.name;if(name&&shownErrors[name])setStepErrors(previous=>({...previous,[name]:''}));}}>
      {kind==='requester'&&<>
       <FormSection number="01" title="Your account details">
        {field('name','Your name',{autoComplete:'name',minLength:2,maxLength:100,placeholder:'Your full name',hint:'For a hospital or blood bank, use the coordinator’s name.',full:true})}
@@ -94,26 +125,26 @@ export default function PublicForms({kind,accountRole='donor',ready,busy,errors=
       </FormSection>
      </>}
      {kind==='donor'&&<>
-      <FormSection number="01" title="A little about you">
+      <FormSection number="01" title="A little about you" hidden={step!==0}>
        {field('name','Full name',{autoComplete:'name',minLength:2,maxLength:100,placeholder:'Your full name',full:true})}
        {field('email','Email address',{type:'email',autoComplete:'email',autoCapitalize:'none',spellCheck:false,maxLength:254,placeholder:'you@example.com',hint:'You’ll use this to sign in.'})}
        {phone}
       </FormSection>
-      <FormSection number="02" layout="location" title="Where you can help" description="Use the city and locality where you’re available to donate.">
+      <FormSection number="02" title="Make your account secure" hidden={step!==0}>
+       <Password id={prefix+'password'} label="Create password" name="password" autoComplete="new-password" minLength={6} hintId={prefix+'password-rules'} error={errorFor('password')}/>
+       <Password id={prefix+'confirmPassword'} label="Confirm password" name="confirmPassword" autoComplete="new-password" minLength={6} error={errorFor('confirmPassword')}/>
+       <p className="bl-form-hint bl-form-span-full" id={prefix+'password-rules'}>Use at least 6 characters and one special character, such as !, @ or #.</p>
+      </FormSection>
+      <FormSection number="03" layout="location" title="Where you can help" description="Use the city and locality where you’re available to donate." hidden={step!==1}>
        {blood}
        {field('city','City',{autoComplete:'address-level2',minLength:2,maxLength:100,placeholder:'e.g. Pune'})}
        {field('locality','Locality',{minLength:2,maxLength:100,placeholder:'e.g. Kothrud'})}
       <div className="bl-form-span-full"><LocationPicker key={kind} id={prefix+'location'} value={location} onChange={setLocation} onBusyChange={setLocating} error={errorFor('location')} disabled={busy} description="Nearby donor alerts start after you add a location. You can also add it later in Settings."/></div>
       </FormSection>
-      <FormSection number="03" title="Make your account secure">
-       <Password id={prefix+'password'} label="Create password" name="password" autoComplete="new-password" minLength={6} hintId={prefix+'password-rules'} error={errorFor('password')}/>
-       <Password id={prefix+'confirmPassword'} label="Confirm password" name="confirmPassword" autoComplete="new-password" minLength={6} error={errorFor('confirmPassword')}/>
-       <p className="bl-form-hint bl-form-span-full" id={prefix+'password-rules'}>Use at least 6 characters and one special character, such as !, @ or #.</p>
-      </FormSection>
-      <div><label className="bl-form-consent" htmlFor={prefix+'consent'}><input id={prefix+'consent'} type="checkbox" name="consent" required aria-invalid={!!errorFor('consent')} aria-describedby={errorFor('consent')?prefix+'consent-error':undefined}/><span>I agree to receive donor alerts. Share my name and number with a requester only after I accept.</span></label><FieldError id={prefix+'consent-error'} message={errorFor('consent')}/></div>
+      <div hidden={step!==1}><label className="bl-form-consent" htmlFor={prefix+'consent'}><input id={prefix+'consent'} type="checkbox" name="consent" required aria-invalid={!!errorFor('consent')} aria-describedby={errorFor('consent')?prefix+'consent-error':undefined}/><span>I agree to receive donor alerts. Share my name and number with a requester only after I accept.</span></label><FieldError id={prefix+'consent-error'} message={errorFor('consent')}/></div>
      </>}
      {kind==='request'&&<>
-      <FormSection number="01" title="About this request">
+      <FormSection number="01" title="About this request" hidden={step!==0}>
        <Field id={prefix+'requester_type'} label="Requesting as" error={errorFor('requester_type')}>
         <select id={prefix+'requester_type'} name="requester_type" required defaultValue="individual" aria-invalid={!!errorFor('requester_type')} aria-describedby={describedBy(prefix+'requester_type',null,errorFor('requester_type'))}>{Object.entries(requesterTypes).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select>
        </Field>
@@ -122,7 +153,7 @@ export default function PublicForms({kind,accountRole='donor',ready,busy,errors=
        {blood}
        {field('units_required','Units needed',{type:'number',inputMode:'numeric',min:1,max:2147483647,step:1,placeholder:'e.g. 2',hint:'For progress tracking, 1 requester-confirmed donation counts as 1 unit toward this target.'})}
       </FormSection>
-      <FormSection number="02" title="Where is blood needed?" description="Enter the facility’s city and locality, then add the location for your nearby donor search.">
+      <FormSection number="02" title="Where is blood needed?" description="Enter the facility’s city and locality, then add the location for your nearby donor search." hidden={step!==1}>
        {field('city','City',{minLength:2,maxLength:100,placeholder:'e.g. Pune'})}
        {field('locality','Locality',{minLength:2,maxLength:100,placeholder:'e.g. Kothrud'})}
       <div className="bl-form-span-full"><LocationPicker key={kind} id={prefix+'location'} value={location} onChange={setLocation} onBusyChange={setLocating} error={errorFor('location')} required disabled={busy} description="Add a location as the search centre. Only matching donors within 10 km of this point will be notified."/></div>
@@ -132,8 +163,11 @@ export default function PublicForms({kind,accountRole='donor',ready,busy,errors=
       {field('email','Email address',{type:'email',autoComplete:'username',autoCapitalize:'none',spellCheck:false,maxLength:254,placeholder:'you@example.com',full:true})}
       <Password id={prefix+'password'} label="Password" name="password" autoComplete="current-password" full error={errorFor('password')}/>
      </div>}
-     {error&&<div className="bl-form-feedback" role="alert">{error}</div>}
-     <button className="bl-form-submit" type="submit" disabled={busy||locating||!ready}><span>{busy?(signup?'Creating your account…':kind==='signin'?'Signing you in…':'Finding your connection…'):(kind==='donor'?'Create donor account':kind==='requester'?'Create requester account':kind==='signin'?'Sign in':'Find matching donors')}</span><Icon name="arrow"/></button>
+     {(error||stepError)&&<div className="bl-form-feedback" role="alert">{error||stepError}</div>}
+     <div className={'bl-form-step-actions'+(twoSteps&&step===1?' bl-form-step-actions--with-back':'')}>
+      {twoSteps&&step===1&&<button className="bl-form-step-back" type="button" disabled={busy||locating} onClick={()=>{setStep(0);setFocusTarget(firstStepFields[kind][0]);}}><Icon name="back"/> Back</button>}
+      <button className="bl-form-submit" type="submit" disabled={busy||locating||!ready}><span>{twoSteps&&step===0?(kind==='donor'?'Continue to donor details':'Continue to location'):busy?(signup?'Creating your account…':kind==='signin'?'Signing you in…':'Finding your connection…'):(kind==='donor'?'Create donor account':kind==='requester'?'Create requester account':kind==='signin'?'Sign in':'Find matching donors')}</span><Icon name="arrow"/></button>
+     </div>
      <div className="bl-form-submit-note"><Icon name={kind==='request'?'check':'lock'}/><span>{kind==='request'?'Please leave out patient names, diagnoses and medical documents.':requesterAuth?'Your requests and donor connections stay private.':kind==='signin'?'Your profile and donor activity stay private.':'Your contact details stay private until you accept.'}</span></div>
     </form>
     {kind==='request'&&<p className="bl-form-panel-care">Keep coordinating with your hospital. A donor response does not confirm blood availability.</p>}
@@ -144,8 +178,8 @@ export default function PublicForms({kind,accountRole='donor',ready,busy,errors=
  </section>;
 }
 
-function FormSection({number,title,description,children,layout}){
- return <fieldset className={"bl-form-section"+(layout?" bl-form-section--"+layout:"")}><legend><span className="bl-form-section-number" aria-hidden="true">{number}</span> {title}</legend>{description&&<p className="bl-form-section-description">{description}</p>}<div className="bl-form-grid">{children}</div></fieldset>;
+function FormSection({number,title,description,children,layout,hidden=false}){
+ return <fieldset className={"bl-form-section"+(layout?" bl-form-section--"+layout:"")} hidden={hidden}><legend><span className="bl-form-section-number" aria-hidden="true">{number}</span> {title}</legend>{description&&<p className="bl-form-section-description">{description}</p>}<div className="bl-form-grid">{children}</div></fieldset>;
 }
 function describedBy(id,hint,error){return [hint?id+'-hint':null,error?id+'-error':null].filter(Boolean).join(' ')||undefined;}
 function Field({id,label,hint,error,full,children}){

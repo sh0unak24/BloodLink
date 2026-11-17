@@ -27,8 +27,8 @@ export default function LocationPicker({value,onChange,error,required=false,allo
     {pending?'Finding your location…':hasLocation?'Update location':'Use my location'}
    </button>
    {allowClear&&hasInput&&<button type="button" className="bl-location-clear" disabled={pending||disabled} onClick={()=>{F('');onChange(null);}}>Remove</button>}
+   <button type="button" className="bl-location-manual-toggle" onClick={()=>M(!manual)} disabled={pending||disabled} aria-expanded={manual} aria-controls={id+'-coordinates'}>{manual?'Hide coordinate fields':'Enter coordinates manually'}</button>
   </div>
-  <button type="button" className="bl-location-manual-toggle" onClick={()=>M(!manual)} disabled={pending||disabled} aria-expanded={manual} aria-controls={id+'-coordinates'}>{manual?'Hide coordinate fields':'Enter coordinates manually'}</button>
   {manual&&<div className="bl-location-manual" id={id+'-coordinates'}>
    <p id={id+'-coordinate-help'}>Enter a latitude and longitude to choose a location without device access. Use decimal degrees, such as 18.5204 and 73.8567.</p>
    <div className="bl-location-coordinates">{[['latitude','Latitude','−90 to 90'],['longitude','Longitude','−180 to 180']].map(([name,label,range])=><label className="bl-location-coordinate" key={name} htmlFor={id+'-'+name}>{label}<input id={id+'-'+name} name={name==='latitude'?'location':undefined} type="text" inputMode="decimal" autoComplete="off" maxLength={24} value={value?.[name]??''} onChange={event=>changeCoordinate(name,event.target.value)} disabled={pending||disabled} aria-invalid={!!message} aria-describedby={[id+'-coordinate-help',id+'-'+name+'-range',message?id+'-error':null].filter(Boolean).join(' ')}/><small id={id+'-'+name+'-range'}>{range}</small></label>)}</div>

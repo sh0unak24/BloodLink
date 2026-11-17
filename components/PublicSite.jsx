@@ -16,7 +16,7 @@ export default function PublicSite({initialView='home',accountRole='donor',after
  const formKind=initialView==='donor'&&isRequester?'requester':initialView;
  const authPage=['signin','donor'].includes(initialView);
  const authUrl=(page,role=accountRole)=>`/${page}?role=${role}${afterAuth==='request'?'&next=request':''}`;
- function destination(account){return afterAuth==='request'?'/request':isRequester||account?.role==='requester'?'/requester':'/dashboard';}
+ function destination(account){return account?.role==='requester'?'/requester':'/dashboard';}
  async function load(){const current=++sequence.current;try{
   const [statsResponse,authResponse]=await Promise.all([initialView==='home'?fetch('/api/public',{cache:'no-store'}):null,fetch('/api/auth/me',{cache:'no-store'})]);
   const [stats,auth]=await Promise.all([statsResponse?statsResponse.json():{counts:{donors:0,requests:0,connections:0}},authResponse.json()]);
