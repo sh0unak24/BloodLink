@@ -221,7 +221,9 @@ To check the production build:
 npm run build
 ```
 
-To run that build, use `npm start` for the website and `npm run worker` in a separate terminal. When serving through HTTPS, set `COOKIE_SECURE=true` in the environment.
+To run that build, use `npm start` for the website and `npm run worker:production` as a separate service. Set `COOKIE_SECURE=true` when serving through HTTPS. Production cookies also default to Secure when this setting is omitted; local HTTP tests explicitly use `false`.
+
+For the EC2, load balancer, certificate and Route 53 setup, see [the production deployment guide](PRODUCTION.md). It covers environment settings, worker startup, target health checks and checks to perform once the public HTTPS URL is available.
 
 ## Continuous integration
 
