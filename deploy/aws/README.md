@@ -139,7 +139,7 @@ The systemd unit supplies those values and production mode without an interactiv
 
 The worker polls PostgreSQL for pending in-app alerts and email outbox jobs. Email claims use row locks, leases, claim tokens and stable provider idempotency keys; in-app delivery updates pending rows. These controls support overlapping workers, but do not provide a shared Resend request-rate limiter or remove polling/connection overhead. Each Node process has a pool of up to four PostgreSQL connections.
 
-Run one separately managed worker initially, with the same release and runtime settings as the web service. The provided worker unit is a template and is **not enabled on each web ASG instance**. A dedicated EC2 worker needs the same private release/configuration connectivity plus working database/provider connectivity. After deploying that release there, install the template as `bloodlink-worker.service`, reload systemd and explicitly enable/start it. Watch logs and verify in-app delivery before enabling live email. Size and scale workers only after checking database and provider limits.
+Run one separately managed worker initially, with the same release and runtime settings as the web service. The provided worker unit is a template and is **not enabled on each web ASG instance**. A dedicated EC2 worker needs the same private release/configuration connectivity, working database access and provider connectivity when email is enabled. After deploying that release there, install the template as `bloodlink-worker.service`, reload systemd and explicitly enable/start it. Watch logs and verify in-app delivery before enabling live email. Size and scale workers only after checking database and provider limits.
 
 ## Logs, verification and rollback
 

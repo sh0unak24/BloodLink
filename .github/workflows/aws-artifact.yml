@@ -80,6 +80,9 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
+      - name: Trust only the checked-out container workspace
+        shell: bash
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - name: Build, trace worker dependencies and smoke-test the standalone release
         shell: bash
         run: bash scripts/build-aws.sh

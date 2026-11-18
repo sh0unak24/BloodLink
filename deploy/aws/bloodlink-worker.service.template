@@ -1,5 +1,6 @@
 # Optional: install as /etc/systemd/system/bloodlink-worker.service only after
-# database AND Resend connectivity are available. User Data does not enable it.
+# database connectivity is available, plus Resend when email is enabled.
+# User Data does not enable this service.
 # The custom AMI must provide Node.js 22 at /usr/bin/node.
 [Unit]
 Description=BloodLink notification worker
