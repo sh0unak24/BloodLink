@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import {createHash} from 'node:crypto';
 import {createRequire} from 'node:module';
-import {safeRelative,excludedPath,stageBuildSources,auditRuntime,unexpectedTraceWarnings,writeMetadata} from './package-aws.mjs';
+import {safeRelative,excludedPath,stageBuildSources,auditRuntime,traceWorker,unexpectedTraceWarnings,writeMetadata} from './package-aws.mjs';
 
 async function fixture(run){const directory=await fs.mkdtemp(path.join(os.tmpdir(),'bloodlink-aws-test-'));try{return await run(directory);}finally{await fs.rm(directory,{recursive:true,force:true});}}
 async function put(root,name,content='fixture'){await fs.mkdir(path.dirname(path.join(root,name)),{recursive:true});await fs.writeFile(path.join(root,name),content);}
@@ -50,12 +50,30 @@ test('runtime audit refuses secret files, build traces, symlinks and non-Linux n
 }));
 
 test('worker tracing includes the raw Resend SDK and all required local modules',async()=>{
- const require=createRequire(import.meta.url),{nodeFileTrace}=require('next/dist/compiled/@vercel/nft');
  const source=path.resolve(new URL('../',import.meta.url).pathname);
- const trace=await nodeFileTrace(['scripts/worker.mjs'],{base:source,processCwd:source,mixedModules:true});
+ const trace=await traceWorker(source);
  for(const name of ['scripts/worker.mjs','lib/db.mjs','lib/resend-email.mjs','node_modules/resend/dist/index.mjs','node_modules/resend/package.json','node_modules/pg/package.json'])assert.ok(trace.fileList.has(name),name+' must be included');
  assert.deepEqual(unexpectedTraceWarnings(trace.warnings),[]);
  assert.equal(unexpectedTraceWarnings([Error('Failed to resolve dependency "required-missing-module"')]).length,1);
+});
+
+test('worker tracing uses the sanitized source when assembly runs from a different checkout directory',async()=>fixture(async directory=>{
+ const source=path.join(directory,'sanitized-source'),require=createRequire(import.meta.url);
+ await put(source,'package.json','{"type":"module"}');
+ await put(source,'scripts/worker.mjs',"import {marker} from '../lib/fixture.mjs'; export {marker};\n");
+ await put(source,'lib/fixture.mjs','export const marker = "sanitized worker";\n');
+ await fs.mkdir(path.join(source,'node_modules'),{recursive:true});
+ await fs.symlink(path.dirname(require.resolve('next/package.json')),path.join(source,'node_modules/next'),'dir');
+ assert.notEqual(await fs.realpath(source),await fs.realpath(process.cwd()));
+ const trace=await traceWorker(source);
+ assert.ok(trace.fileList.has('scripts/worker.mjs'));
+ assert.ok(trace.fileList.has('lib/fixture.mjs'),'trace must follow the worker in the sanitized source, not the original checkout');
+ assert.equal(trace.fileList.has('lib/db.mjs'),false,'original application worker must not be traced');
+ for(const relative of trace.fileList)assert.equal(safeRelative(relative),relative,'trace results must remain relative to the sanitized source');
+}));
+
+test('unsafe artifact path diagnostics escape filenames without emitting configuration values',()=>{
+ assert.throws(()=>safeRelative('../unsafe\nfile'),error=>error.message==='Unsafe artifact path: "../unsafe\\nfile"');
 });
 
 test('artifact metadata identifies the exact archive, commit, CPU and Node target without environment values',async()=>fixture(async directory=>{

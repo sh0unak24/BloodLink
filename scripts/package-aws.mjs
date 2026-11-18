@@ -15,7 +15,7 @@ export function excludedPath(relative){
  return pieces.some(name=>blockedNames.has(name)||name.startsWith('.env')||/\.(?:pem|key|p12|pfx)$/i.test(name));
 }
 export function safeRelative(relative){
- if(!relative||path.isAbsolute(relative)||relative.includes('\\')||/[\x00-\x1f\x7f]/.test(relative)||relative.split('/').some(part=>part==='..'||part==='.'||!part))throw Error('Unsafe artifact path.');
+ if(typeof relative!=='string'||!relative||path.isAbsolute(relative)||relative.includes('\\')||/[\x00-\x1f\x7f]/.test(relative)||relative.split('/').some(part=>part==='..'||part==='.'||!part))throw Error('Unsafe artifact path: '+JSON.stringify(typeof relative==='string'?relative.slice(0,300):relative));
  if(excludedPath(relative))throw Error('Private configuration or credentials cannot enter the artifact.');
  return relative;
 }
@@ -53,15 +53,21 @@ export async function stageBuildSources(source,destination){
 export function unexpectedTraceWarnings(warnings){
  return [...warnings].filter(error=>{const module=/Failed to resolve dependency "([^"]+)"/.exec(error.message)?.[1];return !optionalWorkerModules.has(module);});
 }
+export async function traceWorker(source){
+ source=await fs.realpath(source);
+ const require=createRequire(path.join(source,'package.json'));
+ const {nodeFileTrace}=require('next/dist/compiled/@vercel/nft');
+ // NFT resolves entrypoints against process.cwd(), not base/processCwd.
+ // Assembly runs from the checkout while source is the sanitized build tree.
+ return nodeFileTrace([path.join(source,'scripts/worker.mjs')],{base:source,processCwd:source,mixedModules:true});
+}
 export async function assembleRuntime(source,destination){
  source=await fs.realpath(source);const standalone=path.join(source,'.next/standalone');
  if(!await exists(path.join(standalone,'server.js')))throw Error('Next.js standalone output is missing. Enable output: standalone and build first.');
  await copySafe(standalone,destination,{root:source,rejectPrivate:true,filter:relative=>!relative.split('/').includes('.bin')&&relative!=='.next/cache'&&!relative.startsWith('.next/cache/')&&!relative.endsWith('.nft.json')&&relative!=='trace'&&relative!=='.next/trace'});
  await copySafe(path.join(source,'.next/static'),path.join(destination,'.next/static'),{root:source,relative:'.next/static'});
  if(await exists(path.join(source,'public')))await copySafe(path.join(source,'public'),path.join(destination,'public'),{root:source,relative:'public'});
- const require=createRequire(path.join(source,'package.json'));
- const {nodeFileTrace}=require('next/dist/compiled/@vercel/nft');
- const trace=await nodeFileTrace(['scripts/worker.mjs'],{base:source,processCwd:source,mixedModules:true});
+ const trace=await traceWorker(source);
  if(unexpectedTraceWarnings(trace.warnings).length)throw Error('Worker dependency tracing found unresolved non-optional runtime dependencies.');
  for(const relative of [...trace.fileList].sort()){
   safeRelative(relative);
