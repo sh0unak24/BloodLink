@@ -2,6 +2,8 @@
 
 Target: **Amazon Linux 2023, x86_64/AMD64, Node.js 22, ap-southeast-2**. Instances run the packaged standalone server on port **3000**, behind `bloodlink-target-group`. Launch Template User Data retrieves a versioned S3 object and Secrets Manager configuration. It does not clone Git, install npm packages or install OS packages. These files do not create or modify AWS resources.
 
+To build without GitHub Actions or GitHub credentials on EC2, use [the manual Mac-to-S3 build workflow](MANUAL-BUILD.md). It produces the same release layout and User Data inputs.
+
 ## A network requirement still needs resolving
 
 S3 and Secrets Manager endpoints are sufficient to retrieve a release and its configuration. They do **not** provide connectivity to the existing public Neon PostgreSQL endpoint or `https://api.resend.com`. With only those endpoints and no other permitted route, `/health` can pass while sign-in, dashboards, matching and email remain unavailable. Neither IAM permissions nor packaging can fix this routing constraint.
