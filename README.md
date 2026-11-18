@@ -98,7 +98,7 @@ The landing page includes scroll animations and supports reduced-motion preferen
 
 ## Run the project locally
 
-Use **Node.js 24**, matching the CI pipeline, plus npm and a PostgreSQL database connection with permission to enable PostGIS. Neon supports this extension.
+Use **Node.js 22**, matching the deployment and CI runtime, plus npm and a PostgreSQL database connection with permission to enable PostGIS. Neon supports this extension.
 
 ### 1. Install dependencies
 
@@ -223,7 +223,7 @@ npm run build
 
 To run that build, use `npm start` for the website and `npm run worker:production` as a separate service. Set `COOKIE_SECURE=true` when serving through HTTPS. Production cookies also default to Secure when this setting is omitted; local HTTP tests explicitly use `false`.
 
-For the EC2, load balancer, certificate and Route 53 setup, see [the production deployment guide](PRODUCTION.md). It covers environment settings, worker startup, target health checks and checks to perform once the public HTTPS URL is available.
+For private EC2/ASG deployment without startup internet access, use [the AWS deployment guide](deploy/aws/README.md). It covers the standalone S3 artifact, Secrets Manager, the Launch Template script and manual rollout. The existing Neon database and Resend still need approved connectivity; S3 connectivity alone is insufficient. [The general production guide](PRODUCTION.md) retains the application launch checks.
 
 ## Continuous integration
 
@@ -231,7 +231,7 @@ GitHub Actions runs **BloodLink CI** for pull requests targeting `main`, pushes 
 
 The pipeline:
 
-1. Installs the locked dependencies with `npm ci` on Node.js 24.
+1. Installs the locked dependencies with `npm ci` on Node.js 22.
 2. Creates the production build.
 3. Starts the built website and waits for both the app and database to respond.
 4. Runs the full test suite against a fresh PostgreSQL/PostGIS service.

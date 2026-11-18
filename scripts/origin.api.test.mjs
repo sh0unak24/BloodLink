@@ -4,6 +4,12 @@ import {randomUUID} from 'node:crypto';
 import http from 'node:http';
 import {db,disconnect} from '../lib/db.mjs';
 import {base,client,success,cleanup} from './test-client.mjs';
+test('/health supports public ALB checks without creating a session',async()=>{
+ const response=await fetch(base+'/health');
+ assert.equal(response.status,200);assert.equal(response.headers.get('cache-control'),'no-store');
+ assert.deepEqual(await response.json(),{status:'ok',service:'bloodlink'});assert.deepEqual(response.headers.getSetCookie(),[]);
+ const head=await fetch(base+'/health',{method:'HEAD'});assert.equal(head.status,200);assert.equal(await head.text(),'');
+});
 test('/healthy is public, uncached and supports load-balancer GET and HEAD checks',async()=>{
  const response=await fetch(base+'/healthy');
  assert.equal(response.status,200);assert.equal(response.headers.get('cache-control'),'no-store');

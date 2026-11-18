@@ -49,6 +49,7 @@ async function requesterData(p,accountId){
  return {requests:data.requests.map(r=>({...r,created_at:r.created_at==null?null:new Date(r.created_at).toISOString()})),connections:data.connections.map(c=>({...c,donated_at:c.donated_at==null?null:new Date(c.donated_at).toISOString()}))};
 }
 export async function GET(req,{params}){let s;try{const {path}=await params;const endpoint=path.join('/');
+ if(endpoint==='health')return Response.json({status:'ok',service:'bloodlink'},{status:200,headers:{'Cache-Control':'no-store'}});
  if(endpoint==='healthy')return Response.json({status:'ok'},{status:200,headers:{'Cache-Control':'no-store'}});
  const p=await db();
  if(endpoint==='public')return Response.json({counts:await publicCounts(p)},{headers:{'Cache-Control':'no-store'}});

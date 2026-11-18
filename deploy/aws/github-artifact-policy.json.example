@@ -1,0 +1,18 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "CheckBucketVersioning",
+      "Effect": "Allow",
+      "Action": "s3:GetBucketVersioning",
+      "Resource": "arn:aws:s3:::${ARTIFACT_BUCKET}"
+    },
+    {
+      "Sid": "CreateImmutableReleaseObjects",
+      "Effect": "Allow",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::${ARTIFACT_BUCKET}/${ARTIFACT_PREFIX}/*",
+      "Condition": {"Null": {"s3:if-none-match": "false"}}
+    }
+  ]
+}
