@@ -66,10 +66,10 @@ jobs:
           CHECK_DIRECTORY="$(mktemp -d)"
           trap 'rm -rf -- "$CHECK_DIRECTORY"' EXIT
           AWS_ARGS=(--region ap-southeast-2 --no-cli-pager --output json --cli-connect-timeout 10 --cli-read-timeout 30)
-          # Project only configuration identifiers. Never print or save User Data.
+          # Project ASG deployment configuration. Never print or save User Data.
           aws autoscaling describe-auto-scaling-groups \
             --auto-scaling-group-names blood-link-asg "${AWS_ARGS[@]}" \
-            --query 'AutoScalingGroups[].{Name:AutoScalingGroupName,DesiredCapacity:DesiredCapacity,LaunchTemplate:LaunchTemplate,LaunchConfigurationName:LaunchConfigurationName,MixedLaunchTemplate:MixedInstancesPolicy.LaunchTemplate.LaunchTemplateSpecification}' \
+            --query 'AutoScalingGroups[].{Name:AutoScalingGroupName,DesiredCapacity:DesiredCapacity,LaunchTemplate:LaunchTemplate,LaunchConfigurationName:LaunchConfigurationName,MixedInstancesPolicy:MixedInstancesPolicy}' \
             > "$CHECK_DIRECTORY/asg.json"
           aws ec2 describe-launch-templates \
             --launch-template-ids lt-07e111ef481d12102 "${AWS_ARGS[@]}" \
@@ -92,10 +92,30 @@ jobs:
           template = one('template.json', 'BloodLink Launch Template')
           version = one('version.json', 'Launch Template version 6')
           expected_id = 'lt-07e111ef481d12102'
-          reference = asg.get('LaunchTemplate') or {}
+          simple = asg.get('LaunchTemplate')
+          mixed = asg.get('MixedInstancesPolicy')
+          if (simple is None) == (mixed is None):
+              raise SystemExit('ASG check failed: expected exactly one simple LaunchTemplate or MixedInstancesPolicy configuration.')
+          if simple is not None:
+              reference = simple
+              layout = 'LaunchTemplate'
+          else:
+              launch = mixed.get('LaunchTemplate') if isinstance(mixed, dict) else None
+              reference = launch.get('LaunchTemplateSpecification') if isinstance(launch, dict) else None
+              layout = 'MixedInstancesPolicy'
+              overrides = launch.get('Overrides', []) if isinstance(launch, dict) else []
+              if not isinstance(overrides, list) or any(not isinstance(override, dict) for override in overrides):
+                  raise SystemExit('ASG check failed: mixed-instance overrides must be an array of objects.')
+              for override in overrides:
+                  if 'LaunchTemplateSpecification' in override:
+                      override_reference = override['LaunchTemplateSpecification']
+                      if (not isinstance(override_reference, dict)
+                              or override_reference.get('LaunchTemplateId') != expected_id
+                              or override_reference.get('Version') != '6'):
+                          raise SystemExit('ASG check failed: every explicit override must use the approved Launch Template ID and numeric version 6; aliases and name-only references are not accepted.')
           if (asg.get('Name') != 'blood-link-asg'
                   or asg.get('LaunchConfigurationName')
-                  or asg.get('MixedLaunchTemplate')
+                  or not isinstance(reference, dict)
                   or reference.get('LaunchTemplateId') != expected_id
                   or reference.get('Version') != '6'):
               raise SystemExit('ASG check failed: blood-link-asg must explicitly use Launch Template lt-07e111ef481d12102 version 6; aliases are not accepted.')
@@ -103,10 +123,10 @@ jobs:
               raise SystemExit('ASG check failed: desired capacity must be 0. No capacity change was attempted.')
           if template.get('Id') != expected_id or version.get('Id') != expected_id or type(version.get('Version')) is not int or version['Version'] != 6:
               raise SystemExit('Launch Template check failed: expected template lt-07e111ef481d12102 and its existing version 6.')
-          print('Verified blood-link-asg: explicit Launch Template version 6, desired capacity 0.')
+          print(f'Verified blood-link-asg: {layout}, explicit Launch Template version 6, desired capacity 0.')
           print('Verified the existing Launch Template and version 6 are readable.')
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:
-              summary.write('- ASG: `blood-link-asg`\n- Launch Template: `lt-07e111ef481d12102`, explicit version **6**\n- Desired capacity: **0**\n')
+              summary.write(f'- ASG: `blood-link-asg`\n- ASG configuration: `{layout}`\n- Launch Template: `lt-07e111ef481d12102`, explicit version **6**\n- Desired capacity: **0**\n')
           PY
 
       - name: Verify S3 bucket versioning
