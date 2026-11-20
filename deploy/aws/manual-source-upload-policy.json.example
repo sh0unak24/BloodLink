@@ -1,0 +1,18 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "CheckArtifactBucketVersioning",
+      "Effect": "Allow",
+      "Action": "s3:GetBucketVersioning",
+      "Resource": "arn:aws:s3:::bloodlink-artifacts-753974371855"
+    },
+    {
+      "Sid": "CreateTemporarySourceObjects",
+      "Effect": "Allow",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::bloodlink-artifacts-753974371855/temporary-sources/*",
+      "Condition": {"Null": {"s3:if-none-match": "false"}}
+    }
+  ]
+}

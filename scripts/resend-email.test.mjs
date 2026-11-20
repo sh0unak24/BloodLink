@@ -122,11 +122,22 @@ test('snapshots cannot bypass test-recipient shielding or add extra recipients',
   const client=mockClient();await assert.rejects(()=>sendDonorAlert({...job,deliveryPayload:poisoned},{env,client}),EmailDeliveryError);assert.equal(client.calls.length,0);
  }
 });
-test('API errors retry only network, rate-limit and server failures without exposing provider messages',async()=>{
+test('API errors distinguish permanent and retryable failures without exposing provider messages',async()=>{
  const cases=[{status:400,code:'validation_error',retry:false},{status:401,code:'invalid_api_key',retry:false},{status:403,code:'invalid_access',retry:false},{status:409,code:'invalid_idempotent_request',retry:false},{status:422,code:'validation_error',retry:false},{status:429,code:'rate_limit_exceeded',retry:true},{status:503,code:'application_error',retry:true},{status:null,code:'application_error',retry:true}];
  for(const expected of cases){const client=mockClient({data:null,error:{statusCode:expected.status,name:expected.code,message:'Sensitive '+job.donorEmail+' '+env.RESEND_API_KEY},headers:{'retry-after':'91'}});await assert.rejects(()=>sendDonorAlert(job,{env,client}),error=>{assert.ok(isError(error,expected.code,expected.retry));assert.equal(error.retryAfter,91);assert.ok(!String(error).includes(job.donorEmail));assert.ok(!String(error).includes(env.RESEND_API_KEY));return true;});}
  await assert.rejects(()=>sendDonorAlert(job,{env,client:mockClient(()=>{throw Error('Sensitive network data '+env.RESEND_API_KEY);})}),error=>isError(error,'network_error',true));
  await assert.rejects(()=>sendDonorAlert(job,{env,client:mockClient({data:null,error:null})}),error=>isError(error,'invalid_provider_response',true));
+});
+test('an in-progress idempotent send can retry with its unchanged queued payload and key',async()=>{
+ const {payload}=prepareDonorAlert(job,{env});let attempt=0;
+ const client=mockClient(()=>++attempt===1?{data:null,error:{name:'concurrent_idempotent_requests',statusCode:409},headers:{'retry-after':'2'}}:{data:{id:'email-original-idempotent-send'},error:null});
+ await assert.rejects(()=>sendDonorAlert({...job,deliveryPayload:structuredClone(payload)},{env,client}),error=>{
+  assert.ok(isError(error,'concurrent_idempotent_requests',true));assert.equal(error.retryAfter,2);assert.equal(retryDelay(1,error.retryAfter),30);return true;
+ });
+ const result=await sendDonorAlert({...job,donorName:'Later profile name',deliveryPayload:structuredClone(payload)},{env:{...env,RESEND_DONOR_ALERT_TEMPLATE_ID:'later-template'},client});
+ assert.deepEqual(result,{providerEmailId:'email-original-idempotent-send'});
+ assert.equal(client.calls.length,2);assert.deepEqual(client.calls[0].payload,client.calls[1].payload);
+ assert.equal(client.calls[0].idempotencyKey,client.calls[1].idempotencyKey);assert.equal(client.calls[0].idempotencyKey,'bloodlink-donor-alert/'+job.id);
 });
 test('retry backoff is bounded while provider Retry-After is respected',async()=>{
  assert.equal(retryDelay(1),30);assert.equal(retryDelay(2),60);assert.equal(retryDelay(3),120);assert.equal(retryDelay(20),3600);assert.equal(retryDelay(2,300),300);assert.equal(retryDelay(20,7200),7200);assert.equal(retryDelay(1,-1),30);

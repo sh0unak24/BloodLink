@@ -1,0 +1,17 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadVersionedRelease",
+      "Effect": "Allow",
+      "Action": "s3:GetObjectVersion",
+      "Resource": "arn:aws:s3:::${ARTIFACT_BUCKET}/${ARTIFACT_PREFIX}/*"
+    },
+    {
+      "Sid": "ReadRuntimeSecret",
+      "Effect": "Allow",
+      "Action": "secretsmanager:GetSecretValue",
+      "Resource": "${CONFIG_SECRET_ARN}"
+    }
+  ]
+}

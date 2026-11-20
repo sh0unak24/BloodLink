@@ -2,6 +2,7 @@ import {db,queueNotificationEmails} from '../../../lib/db.mjs';
 import {coordinateValues,NEARBY_MATCH_SQL} from '../../../lib/location.mjs';
 import {REQUEST_PROGRESS_JOIN_SQL,REQUEST_PROGRESS_FIELDS_SQL,REQUEST_NEEDS_DONATIONS_SQL} from '../../../lib/donation-progress.mjs';
 import {session,json,sameOrigin} from '../../../lib/session.mjs';
+import {readJsonRequest} from '../../../lib/request-body.mjs';
 import {validateDonor,validateRequesterAccount,validateRequest,validateProfile,validateFields,requireValid,ValidationError} from '../../../lib/validation.mjs';
 import {InputError,normalizeEmail,validatePassword,hashPassword,checkPassword,authenticatedAccount,createAuthSession,revokeAuthSession,enforceAuthLimit} from '../../../lib/auth.mjs';
 export const runtime='nodejs';
@@ -47,7 +48,10 @@ async function requesterData(p,accountId){
  const data=result.rows[0];
  return {requests:data.requests.map(r=>({...r,created_at:r.created_at==null?null:new Date(r.created_at).toISOString()})),connections:data.connections.map(c=>({...c,donated_at:c.donated_at==null?null:new Date(c.donated_at).toISOString()}))};
 }
-export async function GET(req,{params}){let s;try{const {path}=await params;const endpoint=path.join('/');const p=await db();
+export async function GET(req,{params}){let s;try{const {path}=await params;const endpoint=path.join('/');
+ if(endpoint==='health')return Response.json({status:'ok',service:'bloodlink'},{status:200,headers:{'Cache-Control':'no-store'}});
+ if(endpoint==='healthy')return Response.json({status:'ok'},{status:200,headers:{'Cache-Control':'no-store'}});
+ const p=await db();
  if(endpoint==='public')return Response.json({counts:await publicCounts(p)},{headers:{'Cache-Control':'no-store'}});
  s=session(req);
  const account=await authenticatedAccount(req,p);
@@ -172,7 +176,7 @@ async function confirmDonation(account,data,p,s){
  }catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}
  return json(result,s);
 }
-export async function POST(req,{params}){const s=session(req);if(!sameOrigin(req))return json({error:'Request origin rejected'},s,403);try{const {path}=await params;let data;try{data=await req.json()}catch{return json({error:'Invalid request body'},s,400)}if(!data||typeof data!=='object'||Array.isArray(data))throw new InputError('Invalid request body');const p=await db();
+export async function POST(req,{params}){const s=session(req);if(!sameOrigin(req))return json({error:'Request origin rejected'},s,403);try{const {path}=await params;const data=await readJsonRequest(req);if(!data||typeof data!=='object'||Array.isArray(data))throw new InputError('Invalid request body');const p=await db();
  if(path[0]==='auth')return await authAction(req,path[1],data,p,s);
  const account=await authenticatedAccount(req,p);
  if(['donors','respond','availability'].includes(path[0])||path.join('/')==='donor/settings'){

@@ -1,0 +1,121 @@
+name: BloodLink AWS connection test
+
+on:
+  workflow_dispatch:
+
+# This workflow needs no repository checkout or GitHub token permissions.
+permissions: {}
+
+jobs:
+  connection-test:
+    name: Verify AWS identity and deployment configuration
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      AWS_REGION: ap-southeast-2
+      AWS_PAGER: ''
+      AWS_CLI_AUTO_PROMPT: 'off'
+      AWS_RETRY_MODE: standard
+      AWS_MAX_ATTEMPTS: '3'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ap-southeast-2
+          allowed-account-ids: '753974371855'
+          mask-aws-account-id: true
+          unset-current-credentials: true
+
+      - name: Verify the deployment IAM user
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          CHECK_DIRECTORY="$(mktemp -d)"
+          trap 'rm -rf -- "$CHECK_DIRECTORY"' EXIT
+          aws sts get-caller-identity \
+            --region ap-southeast-2 --no-cli-pager --output json \
+            --cli-connect-timeout 10 --cli-read-timeout 30 \
+            --query '{Account:Account,Arn:Arn}' > "$CHECK_DIRECTORY/identity.json"
+          python3 - "$CHECK_DIRECTORY/identity.json" <<'PY'
+          import json, os, sys
+          with open(sys.argv[1], encoding='utf-8') as source:
+              identity = json.load(source)
+          account = '753974371855'
+          user = 'bloodlink-github-deployer'
+          arn = identity.get('Arn', '')
+          # IAM paths are allowed; an assumed role or another username is not.
+          if (identity.get('Account') != account
+                  or not arn.startswith(f'arn:aws:iam::{account}:user/')
+                  or arn.rsplit('/', 1)[-1] != user):
+              raise SystemExit('AWS identity check failed: expected IAM user bloodlink-github-deployer in account 753974371855.')
+          print('Verified the expected BloodLink deployment IAM user and account.')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:
+              summary.write('### BloodLink AWS connection test\n\n- Deployment IAM user and account: verified\n')
+          PY
+
+      - name: Read and verify the ASG and Launch Template
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          CHECK_DIRECTORY="$(mktemp -d)"
+          trap 'rm -rf -- "$CHECK_DIRECTORY"' EXIT
+          AWS_ARGS=(--region ap-southeast-2 --no-cli-pager --output json --cli-connect-timeout 10 --cli-read-timeout 30)
+          # Project only configuration identifiers. Never print or save User Data.
+          aws autoscaling describe-auto-scaling-groups \
+            --auto-scaling-group-names blood-link-asg "${AWS_ARGS[@]}" \
+            --query 'AutoScalingGroups[].{Name:AutoScalingGroupName,DesiredCapacity:DesiredCapacity,LaunchTemplate:LaunchTemplate,LaunchConfigurationName:LaunchConfigurationName,MixedLaunchTemplate:MixedInstancesPolicy.LaunchTemplate.LaunchTemplateSpecification}' \
+            > "$CHECK_DIRECTORY/asg.json"
+          aws ec2 describe-launch-templates \
+            --launch-template-ids lt-07e111ef481d12102 "${AWS_ARGS[@]}" \
+            --query 'LaunchTemplates[].{Id:LaunchTemplateId,DefaultVersion:DefaultVersionNumber,LatestVersion:LatestVersionNumber}' \
+            > "$CHECK_DIRECTORY/template.json"
+          aws ec2 describe-launch-template-versions \
+            --launch-template-id lt-07e111ef481d12102 --versions 6 "${AWS_ARGS[@]}" \
+            --query 'LaunchTemplateVersions[].{Id:LaunchTemplateId,Version:VersionNumber}' \
+            > "$CHECK_DIRECTORY/version.json"
+          python3 - "$CHECK_DIRECTORY" <<'PY'
+          import json, os, pathlib, sys
+          root = pathlib.Path(sys.argv[1])
+          def one(filename, label):
+              with open(root / filename, encoding='utf-8') as source:
+                  records = json.load(source)
+              if not isinstance(records, list) or len(records) != 1 or not isinstance(records[0], dict):
+                  raise SystemExit(f'Configuration check failed: expected exactly one {label}.')
+              return records[0]
+          asg = one('asg.json', 'BloodLink ASG')
+          template = one('template.json', 'BloodLink Launch Template')
+          version = one('version.json', 'Launch Template version 6')
+          expected_id = 'lt-07e111ef481d12102'
+          reference = asg.get('LaunchTemplate') or {}
+          if (asg.get('Name') != 'blood-link-asg'
+                  or asg.get('LaunchConfigurationName')
+                  or asg.get('MixedLaunchTemplate')
+                  or reference.get('LaunchTemplateId') != expected_id
+                  or reference.get('Version') != '6'):
+              raise SystemExit('ASG check failed: blood-link-asg must explicitly use Launch Template lt-07e111ef481d12102 version 6; aliases are not accepted.')
+          if type(asg.get('DesiredCapacity')) is not int or asg['DesiredCapacity'] != 0:
+              raise SystemExit('ASG check failed: desired capacity must be 0. No capacity change was attempted.')
+          if template.get('Id') != expected_id or version.get('Id') != expected_id or type(version.get('Version')) is not int or version['Version'] != 6:
+              raise SystemExit('Launch Template check failed: expected template lt-07e111ef481d12102 and its existing version 6.')
+          print('Verified blood-link-asg: explicit Launch Template version 6, desired capacity 0.')
+          print('Verified the existing Launch Template and version 6 are readable.')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:
+              summary.write('- ASG: `blood-link-asg`\n- Launch Template: `lt-07e111ef481d12102`, explicit version **6**\n- Desired capacity: **0**\n')
+          PY
+
+      - name: Verify S3 bucket versioning
+        run: |
+          set -Eeuo pipefail
+          versioning="$(aws s3api get-bucket-versioning \
+            --bucket bloodlink-artifacts-753974371855 \
+            --region ap-southeast-2 --no-cli-pager --output text \
+            --cli-connect-timeout 10 --cli-read-timeout 30 --query Status)"
+          [[ "$versioning" == Enabled ]] || { echo 'S3 check failed: artifact bucket versioning must be Enabled. No bucket change was attempted.' >&2; exit 1; }
+          echo 'Verified artifact bucket versioning is Enabled. All checks used read-only AWS operations.'
+          printf '%s\n' '- Artifact bucket versioning: **Enabled**' '- Read-only connection checks: **passed**' >> "$GITHUB_STEP_SUMMARY"

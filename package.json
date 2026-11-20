@@ -5,9 +5,11 @@
   "scripts": {
     "dev": "node scripts/dev.mjs",
     "build": "next build",
-    "start": "next start --hostname 127.0.0.1",
-    "worker": "node --env-file=.env.local scripts/worker.mjs",
+    "start": "next start --hostname 0.0.0.0",
+    "worker": "node --env-file-if-exists=.env.local scripts/worker.mjs",
+    "worker:production": "NODE_ENV=production node --env-file-if-exists=.env.local scripts/worker.mjs",
     "email:check": "node --env-file=.env.local scripts/email-check.mjs",
+    "email:check:production": "NODE_ENV=production node --env-file-if-exists=.env.local scripts/email-check.mjs",
     "test": "node --env-file-if-exists=.env.local --test --test-concurrency=1 scripts/*.test.mjs",
     "test:origin": "node --env-file-if-exists=.env.local --test scripts/origin.test.mjs scripts/origin.api.test.mjs",
     "test:ci": "node scripts/ci-test.mjs"
