@@ -1,0 +1,68 @@
+
+name: BloodLink AWS permissions test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-permissions:
+    name: Verify AWS deployment permissions
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout production-readiness
+        uses: actions/checkout@v4
+        with:
+          ref: production-readiness
+          persist-credentials: false
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ap-southeast-2
+
+      - name: Verify AWS account
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"
+
+          if [ "$ACCOUNT_ID" != "753974371855" ]; then
+            echo "::error::Unexpected AWS account"
+            exit 1
+          fi
+
+          echo "AWS account verified"
+
+      - name: Run read-only permissions verifier
+        id: verify
+        shell: bash
+        env:
+          AWS_REGION: ap-southeast-2
+          AWS_DEFAULT_REGION: ap-southeast-2
+        run: |
+          set -euo pipefail
+
+          node scripts/verify-aws-permissions.mjs aws \
+            --commit "$(git rev-parse HEAD)" \
+            --report permissions-report.json
+
+      - name: Upload permissions report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bloodlink-aws-permissions-report
+          path: permissions-report.json
+          if-no-files-found: warn
+          retention-days: 7
