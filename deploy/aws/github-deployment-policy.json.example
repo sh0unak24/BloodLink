@@ -1,0 +1,91 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "CheckVersionedArtifactBucket",
+      "Effect": "Allow",
+      "Action": "s3:GetBucketVersioning",
+      "Resource": "arn:aws:s3:::bloodlink-artifacts-753974371855"
+    },
+    {
+      "Sid": "CreateReleaseObjectsWithoutReplacement",
+      "Effect": "Allow",
+      "Action": "s3:PutObject",
+      "Resource": [
+        "arn:aws:s3:::bloodlink-artifacts-753974371855/releases/*/bloodlink-*.tar.gz",
+        "arn:aws:s3:::bloodlink-artifacts-753974371855/releases/*/bloodlink-*.tar.gz.sha256",
+        "arn:aws:s3:::bloodlink-artifacts-753974371855/releases/*/bloodlink-*.metadata.json"
+      ],
+      "Condition": {"StringEquals": {"s3:if-none-match": "*"}}
+    },
+    {
+      "Sid": "VerifyExistingImmutableReleaseVersions",
+      "Effect": "Allow",
+      "Action": ["s3:GetObject", "s3:GetObjectVersion"],
+      "Resource": [
+        "arn:aws:s3:::bloodlink-artifacts-753974371855/releases/*/bloodlink-*.tar.gz",
+        "arn:aws:s3:::bloodlink-artifacts-753974371855/releases/*/bloodlink-*.tar.gz.sha256",
+        "arn:aws:s3:::bloodlink-artifacts-753974371855/releases/*/bloodlink-*.metadata.json"
+      ]
+    },
+    {
+      "Sid": "ReadDeploymentConfigurationAndHealth",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DescribeLaunchTemplates",
+        "ec2:DescribeLaunchTemplateVersions",
+        "autoscaling:DescribeAutoScalingGroups",
+        "autoscaling:DescribeInstanceRefreshes",
+        "elasticloadbalancing:DescribeTargetGroups",
+        "elasticloadbalancing:DescribeTargetHealth"
+      ],
+      "Resource": "*",
+      "Condition": {"StringEquals": {"aws:RequestedRegion": "ap-southeast-2"}}
+    },
+    {
+      "Sid": "CreateVersionsOfOnlyBloodLinkLaunchTemplate",
+      "Effect": "Allow",
+      "Action": "ec2:CreateLaunchTemplateVersion",
+      "Resource": "arn:aws:ec2:ap-southeast-2:753974371855:launch-template/lt-07e111ef481d12102"
+    },
+    {
+      "Sid": "UpdateOnlyBloodLinkUsingANumberedTemplateVersion",
+      "Effect": "Allow",
+      "Action": "autoscaling:UpdateAutoScalingGroup",
+      "Resource": "arn:aws:autoscaling:ap-southeast-2:753974371855:autoScalingGroup:*:autoScalingGroupName/blood-link-asg",
+      "Condition": {"Bool": {"autoscaling:LaunchTemplateVersionSpecified": "true"}}
+    },
+    {
+      "Sid": "RefreshOnlyBloodLinkInstances",
+      "Effect": "Allow",
+      "Action": ["autoscaling:StartInstanceRefresh", "autoscaling:CancelInstanceRefresh"],
+      "Resource": "arn:aws:autoscaling:ap-southeast-2:753974371855:autoScalingGroup:*:autoScalingGroupName/blood-link-asg"
+    },
+    {
+      "Sid": "ValidateLaunchesUsingOnlyThePreservedTemplateResources",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": [
+        "arn:aws:ec2:ap-southeast-2:753974371855:launch-template/lt-07e111ef481d12102",
+        "arn:aws:ec2:ap-southeast-2::image/ami-025e9e08247b74eeb",
+        "arn:aws:ec2:ap-southeast-2:753974371855:subnet/subnet-0f2159876469690b8",
+        "arn:aws:ec2:ap-southeast-2:753974371855:subnet/subnet-0aca3deaa513e462f",
+        "arn:aws:ec2:ap-southeast-2:753974371855:security-group/sg-00836aafaa6f999fe",
+        "arn:aws:ec2:ap-southeast-2:753974371855:key-pair/key-pair-1",
+        "arn:aws:ec2:ap-southeast-2:753974371855:network-interface/*",
+        "arn:aws:ec2:ap-southeast-2:753974371855:instance/*",
+        "arn:aws:ec2:ap-southeast-2:753974371855:volume/*"
+      ],
+      "Condition": {
+        "ArnEquals": {"ec2:LaunchTemplate": "arn:aws:ec2:ap-southeast-2:753974371855:launch-template/lt-07e111ef481d12102"}
+      }
+    },
+    {
+      "Sid": "PassOnlyThePreservedInstanceRoleToEC2",
+      "Effect": "Allow",
+      "Action": "iam:PassRole",
+      "Resource": "arn:aws:iam::753974371855:role/BloodLink-EC2-SSM-Role",
+      "Condition": {"StringEquals": {"iam:PassedToService": "ec2.amazonaws.com"}}
+    }
+  ]
+}
