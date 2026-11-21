@@ -2,9 +2,9 @@ name: BloodLink CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, production-readiness]
   pull_request:
-    branches: [main]
+    branches: [main, production-readiness]
   workflow_dispatch:
 
 permissions:
