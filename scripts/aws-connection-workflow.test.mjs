@@ -76,10 +76,10 @@ process.stdout.write(JSON.stringify(result));
  }finally{await fs.rm(root,{recursive:true,force:true});}
 }
 
-test('connection workflow is manual-only, uses pinned secret credentials, and contains only read operations',()=>{
+test('historical connection workflow is explicitly disabled while its offline fixtures remain read-only',()=>{
  assert.match(workflow,/^on:\n  workflow_dispatch:\n/m);assert.doesNotMatch(workflow,/^  (?:push|pull_request|schedule|workflow_run):/m);
  assert.match(workflow,/permissions: \{\}/);assert.match(workflow,/runs-on: ubuntu-24\.04/);
- assert.match(workflow,/if: github\.event_name == 'workflow_dispatch'/);
+ assert.match(workflow,/^    if: \$\{\{ false \}\}$/m);
  assert.match(workflow,/aws-actions\/configure-aws-credentials@[a-f0-9]{40}/);
  assert.match(workflow,/aws-access-key-id: \$\{\{ secrets\.AWS_ACCESS_KEY_ID \}\}/);assert.match(workflow,/aws-secret-access-key: \$\{\{ secrets\.AWS_SECRET_ACCESS_KEY \}\}/);
  assert.match(workflow,/aws-region: ap-southeast-2/);assert.match(workflow,/allowed-account-ids: '753974371855'/);

@@ -1,8 +1,10 @@
-# Automatic production deployments
+# Previous automatic deployment design and shared recovery reference
 
-The AWS artifact workflow builds and tests **pushes to `production-readiness`**, then deploys only after its production capacity gate and readiness checks pass. Pull requests, pushes to `main` and manually dispatched builds never deploy. Production deployment jobs are serialized without cancelling an active deployment. The existing Node.js 22 tests, disposable PostGIS database, Amazon Linux 2023 x86-64 packaging, archive audit and packaged-server smoke checks remain deployment prerequisites. The confirmed desired capacity of **0** currently blocks deployment.
+**Automatic AWS deployment is disabled and its GitHub deployment job has been removed. GitHub Actions is used for CI/build/package checks only.** Use the current [Mac manual deployment instructions](README.md#manual-setup-and-read-only-review) and `npm run deploy:aws`, with profile `bloodlink-deploy` in `ap-southeast-2`. A push or workflow dispatch does not publish to AWS or roll out production.
 
-This document describes the checked-in automation. Preparing these files does not run a workflow, publish an artifact or change AWS. Review and commit the implementation before arranging the first push; no commit or push is performed by the helper.
+The historical workflow description below is retained to explain the shared rollout engine, IAM inventory and full-policy recovery procedure. References to GitHub deployment credentials, branch-triggered rollout and production workflow serialization describe the former design, not setup steps for the current path. Do not re-enable that design while introducing manual deployment. Current manual execution requires its own terminal approval and local lock; the known desired capacity **0** still blocks publication/rollout.
+
+The recovery commands below can modify AWS and must be reviewed and separately authorized before use. Select `AWS_PROFILE=bloodlink-deploy`, preserve the original receipt/full Mixed Instances Policy, and confirm positive safe capacity; never raise capacity as a recovery side effect. Preparing these documents performs no AWS mutation, commit or push.
 
 ## Existing resources and GitHub configuration
 

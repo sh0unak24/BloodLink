@@ -73,9 +73,8 @@ test('the deployment policy covers the exact helper API inventory plus explicit 
  assert.doesNotMatch(helper,/aws\('ec2','run-instances'|aws\('iam','pass-role'/,'RunInstances/PassRole are checked by AWS, not directly called by this helper');
 });
 
-test('static GitHub AWS credentials require no STS assume-role grant and caller identity has no explicit allow',()=>{
- assert.match(workflow,/aws-access-key-id: \$\{\{ secrets\.AWS_ACCESS_KEY_ID \}\}/);
- assert.match(workflow,/aws-secret-access-key: \$\{\{ secrets\.AWS_SECRET_ACCESS_KEY \}\}/);
+test('CI-only artifact workflow receives no AWS credentials and caller identity has no explicit allow',()=>{
+ assert.doesNotMatch(workflow,/secrets\.AWS_|configure-aws-credentials/);
  assert.doesNotMatch(workflow,/role-to-assume:|id-token:|web-identity-token/);
  assert.equal(actions.some(action=>action.startsWith('sts:')),false);
  assert.equal(forAction('sts:GetCallerIdentity').length,0,'GetCallerIdentity remains an API call but requires no explicit permission');

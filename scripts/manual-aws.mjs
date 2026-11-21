@@ -15,6 +15,7 @@ const execute=promisify(execFile);
 const project=fileURLToPath(new URL('../',import.meta.url));
 export const DEFAULT_BUCKET='bloodlink-artifacts-753974371855';
 export const DEFAULT_REGION='ap-southeast-2';
+export const DEFAULT_PROFILE='bloodlink-deploy';
 const FIXED_CONFIG='[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\tlogallrefupdates = false\n\thooksPath = /dev/null\n\tfsmonitor = false\n\tattributesFile = /dev/null\n\texcludesFile = /dev/null\n\tautocrlf = false\n[protocol]\n\tallow = never\n';
 const exactFiles=new Set(['package.json','package-lock.json','next.config.mjs','.gitignore','scripts/build-aws.sh','scripts/package-aws.mjs','scripts/worker.mjs','scripts/manual-aws.mjs','deploy/aws/render-runtime.py','deploy/aws/bloodlink-worker.service.template','deploy/aws/manual-build-ec2.sh']);
 const credentialOverrides=['AWS_ACCESS_KEY_ID','AWS_SECRET_ACCESS_KEY','AWS_SESSION_TOKEN','AWS_SECURITY_TOKEN','AWS_PROFILE','AWS_DEFAULT_PROFILE','AWS_WEB_IDENTITY_TOKEN_FILE','AWS_ROLE_ARN','AWS_ROLE_SESSION_NAME','AWS_CONTAINER_CREDENTIALS_RELATIVE_URI','AWS_CONTAINER_CREDENTIALS_FULL_URI','AWS_CONTAINER_AUTHORIZATION_TOKEN','AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE','AWS_EC2_METADATA_SERVICE_ENDPOINT','AWS_EC2_METADATA_SERVICE_ENDPOINT_MODE'];
@@ -31,7 +32,8 @@ export function allowedSourcePath(relative){
  return exactFiles.has(relative)||/^(?:app|components|lib|public)\//.test(relative);
 }
 export function sanitizedGitEnvironment(source=process.env){
- const env=Object.fromEntries(Object.entries(source).filter(([key])=>!key.startsWith('GIT_')));
+ const blocked=new Set(credentialOverrides),env={};
+ for(const key of Object.keys(source))if(!key.startsWith('GIT_')&&!blocked.has(key)&&!key.startsWith('AWS_ENDPOINT_URL'))env[key]=source[key];
  return {...env,GIT_CONFIG_GLOBAL:'/dev/null',GIT_CONFIG_SYSTEM:'/dev/null',GIT_CONFIG_NOSYSTEM:'1',GIT_ATTR_NOSYSTEM:'1',GIT_NO_REPLACE_OBJECTS:'1',GIT_NO_LAZY_FETCH:'1',GIT_TERMINAL_PROMPT:'0',GIT_OPTIONAL_LOCKS:'0',GIT_CONFIG_COUNT:'0',GIT_PAGER:'cat'};
 }
 async function git(root,args,input){
@@ -167,13 +169,18 @@ export async function checkDisk({directory,minimumGiB=6}){
 }
 function awsDestination(bucket,region){if(!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket)||!/^ap-southeast-2$/.test(region))throw Error('Use a valid private S3 bucket in ap-southeast-2.');}
 export function instanceProfileEnvironment(source=process.env){
- const blocked=new Set(credentialOverrides);
- const env=Object.fromEntries(Object.entries(source).filter(([key])=>!blocked.has(key)&&!key.startsWith('AWS_ENDPOINT_URL')));
+ const blocked=new Set(credentialOverrides),env={};
+ for(const key of Object.keys(source))if(!blocked.has(key)&&!key.startsWith('AWS_ENDPOINT_URL'))env[key]=source[key];
  return {...env,AWS_SHARED_CREDENTIALS_FILE:'/dev/null',AWS_CONFIG_FILE:'/dev/null',AWS_CREDENTIAL_FILE:'/dev/null',BOTO_CONFIG:'/dev/null',AWS_EC2_METADATA_DISABLED:'false',AWS_EC2_METADATA_V1_DISABLED:'true',AWS_EC2_METADATA_SERVICE_ENDPOINT:'http://169.254.169.254',AWS_EC2_METADATA_SERVICE_ENDPOINT_MODE:'IPv4',AWS_IGNORE_CONFIGURED_ENDPOINT_URLS:'true',NO_PROXY:source.NO_PROXY?source.NO_PROXY+',169.254.169.254':'169.254.169.254'};
 }
+export function localProfileEnvironment(source=process.env){
+ const blocked=new Set(credentialOverrides),env={};
+ for(const key of Object.keys(source))if(!blocked.has(key)&&!key.startsWith('AWS_ENDPOINT_URL'))env[key]=source[key];
+ return {...env,AWS_PROFILE:DEFAULT_PROFILE,AWS_DEFAULT_PROFILE:DEFAULT_PROFILE,AWS_REGION:DEFAULT_REGION,AWS_DEFAULT_REGION:DEFAULT_REGION,AWS_EC2_METADATA_DISABLED:'true',AWS_IGNORE_CONFIGURED_ENDPOINT_URLS:'true',AWS_PAGER:'',AWS_CLI_AUTO_PROMPT:'off',AWS_RETRY_MODE:'standard'};
+}
 async function aws(args,{instanceProfile=false}={}){
- const env=instanceProfile?instanceProfileEnvironment():{...process.env,AWS_IGNORE_CONFIGURED_ENDPOINT_URLS:'true'};for(const key of Object.keys(env))if(key.startsWith('AWS_ENDPOINT_URL'))delete env[key];env.AWS_PAGER='';env.AWS_CLI_AUTO_PROMPT='off';
- try{const result=await execute('aws',[...args,'--output','json','--no-cli-pager'],{env,encoding:'utf8',maxBuffer:2*1024*1024});return result.stdout.trim()?JSON.parse(result.stdout):{};}catch{throw Error('AWS CLI operation failed ('+args.slice(0,2).join(' ')+'). Check the current credentials, Sydney Region, bucket versioning and scoped IAM permissions.');}
+ const env=instanceProfile?instanceProfileEnvironment():localProfileEnvironment();
+ try{const result=await execute('aws',[...args,...(instanceProfile?[]:['--profile',DEFAULT_PROFILE]),'--output','json','--no-cli-pager'],{env,encoding:'utf8',maxBuffer:2*1024*1024});return result.stdout.trim()?JSON.parse(result.stdout):{};}catch{throw Error('AWS CLI operation failed ('+args.slice(0,2).join(' ')+'). Check the current profile/session, Sydney Region, bucket versioning and scoped IAM permissions.');}
 }
 async function versionedBucket(bucket,region,instanceProfile){awsDestination(bucket,region);if((await aws(['s3api','get-bucket-versioning','--bucket',bucket,'--region',region],{instanceProfile})).Status!=='Enabled')throw Error('Enable S3 bucket versioning before uploading immutable artifacts.');}
 async function uploadFile(file,key,bucket,region,instanceProfile){const result=await aws(['s3api','put-object','--bucket',bucket,'--region',region,'--key',key,'--body',file,'--if-none-match','*','--checksum-algorithm','SHA256'],{instanceProfile});if(typeof result.VersionId!=='string'||!result.VersionId||result.VersionId==='null')throw Error('S3 did not return a version ID. Existing keys are never overwritten.');return {key,versionId:result.VersionId,sha256:await digest(file)};}

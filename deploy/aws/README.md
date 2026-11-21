@@ -1,10 +1,14 @@
 # BloodLink on private EC2 instances
 
-Target: **Amazon Linux 2023, x86_64/AMD64, Node.js 22, ap-southeast-2**. Instances run the packaged standalone server on port **3000**, behind the existing target group. Launch Template User Data retrieves a versioned S3 object and Secrets Manager configuration. It does not clone Git, install npm packages or install OS packages. Preparing these files does not change AWS; the automatic workflow deploys only after eligible successful pushes and passing capacity/readiness gates. Desired capacity **0** currently blocks activation.
+Target: **Amazon Linux 2023, x86_64/AMD64, Node.js 22, ap-southeast-2**. Instances run the packaged standalone server on port **3000**, behind the existing target group. Launch Template User Data retrieves a versioned S3 object and Secrets Manager configuration. It does not clone Git, install npm packages or install OS packages.
 
-For automatic deployments from `production-readiness`, read [the production deployment guide](AUTOMATIC-DEPLOYMENT.md). It documents the existing bucket `bloodlink-artifacts-753974371855`, ASG `blood-link-asg`, expected Launch Template ID, GitHub secrets/variable, scoped IAM grants, preflight checks and rollback process. Production URL: `https://bloodlink24.in`.
+Production deployment is manually initiated from your Mac using **`npm run deploy:aws`** and the existing AWS CLI profile **`bloodlink-deploy`**. GitHub Actions performs CI and artifact validation only; a push or manual Actions run does not deploy. Preparing these files does not upload or change AWS resources. The ASG's reported desired capacity of **0 blocks production rollout**; this command never increases capacity or starts a builder to bypass that block.
 
-To build without GitHub Actions or GitHub credentials on EC2, use [the manual Mac-to-S3 build workflow](MANUAL-BUILD.md). It produces the same release layout and User Data inputs.
+The deployment account is `753974371855`, bucket `bloodlink-artifacts-753974371855`, ASG `blood-link-asg`, and Launch Template `lt-07e111ef481d12102`, currently pinned to version **6** through `MixedInstancesPolicy`. The entire existing mixed policy is retained. Production URL: `https://bloodlink24.in`.
+
+Build a compatible release separately using [the manual build instructions](MANUAL-BUILD.md), then follow the approval-gated release steps below. No GitHub credential is needed on EC2. [The previous automatic-deployment guide](AUTOMATIC-DEPLOYMENT.md) remains an architecture/IAM and recovery reference, not an active deployment trigger.
+
+The [reviewed commit file list and fresh-build sequence](MANUAL-BUILD.md#files-to-include-in-the-reviewed-commit) identify the intended manual-workflow change. Commit only after approval, then build for that final SHA. The existing `1b086b3…` release is historical output and must not be reused or relabeled for the new commit. Local machine files, private credentials, review ZIPs and generated outputs are ignored rather than deleted.
 
 ## A network requirement still needs resolving
 
@@ -17,13 +21,14 @@ The database architecture and email provider have been preserved. Before accepti
 | File | Purpose |
 | --- | --- |
 | `scripts/build-aws.sh` | Install locked dependencies, build and package on compatible Linux |
-| `.github/workflows/aws-artifact.yml` | Node 22 tests, AL2023 packaging and serialized deployment after successful production-branch pushes |
-| `scripts/deploy-aws.mjs` | Validate/publish the immutable release, preserve User Data and the existing simple/mixed ASG launch configuration, refresh only the production ASG |
-| `.github/workflows/aws-connection-test.yml` | Manual read-only identity/configuration checks, accepting explicit version 6 and desired capacity 0 in either ASG layout |
+| `.github/workflows/aws-artifact.yml` | CI only: Node 22 tests and AL2023 packaging; no AWS publication or rollout job |
+| `scripts/deploy-aws-manual.mjs` | Mac entry point: read-only status/plan/verification and explicit approval before publication/rollout |
+| `scripts/deploy-aws.mjs` | Shared validation, immutable publication, User Data preservation, full mixed-policy rollout monitoring and recovery |
+| `.github/workflows/aws-connection-test.yml` | Disabled historical diagnostic retained for offline fixtures; current AWS inspection uses the Mac command |
 | `deploy/aws/user-data.sh` | EC2 bootstrap; fill its deployment fields in the Launch Template |
 | `deploy/aws/render-runtime.py` | Validate Secrets Manager JSON and render a protected service environment file |
 | `deploy/aws/bloodlink-worker.service.template` | Separate worker service; not enabled by web bootstrap |
-| `deploy/aws/*policy.json.example` | IAM review templates; automatic deployment uses `github-deployment-policy.json.example` |
+| `deploy/aws/*policy.json.example` | Unapplied IAM review templates; `github-deployment-policy.json.example` documents the shared rollout operation scope despite its historical name |
 
 Each archive contains `server.js`, the standalone runtime dependency tree, `.next/static`, any existing `public` assets, and the worker's source and traced dependencies. This repository currently has no `public` directory; the packaging script handles that normally. Bootstrap helpers are included. Source credentials, `.env*` files, `.git`, tests and development screenshots are excluded.
 
@@ -31,13 +36,13 @@ Builds use the lockfile, Node 22, AL2023 and x64. The Git SHA supplies the build
 
 ## Build and validate
 
-Use the GitHub workflow for the supported Linux build. A macOS build is useful for local checks but is not an EC2 artifact. On a compatible AL2023 x64 builder with Node 22 and build tools installed:
+GitHub CI continues validating the supported Linux package, but deployment consumes a separately selected, already built release. A macOS-native build is useful for local checks but is not an EC2 artifact. On a compatible AL2023 x64 builder with Node 22 and build tools installed:
 
 ```sh
 bash scripts/build-aws.sh
 ```
 
-The script performs `npm ci` and `npm run build`, assembles the release and creates the archive, checksum and metadata. Read its final output for their exact locations. It rejects an incompatible build platform. The GitHub packaging job has internet access; the EC2 startup path does not need it.
+The script performs `npm ci` and `npm run build`, assembles the release and creates the archive, checksum and metadata. Read its final output for their exact locations. It rejects an incompatible build platform; do not run it directly on macOS or copy Mac `node_modules` into a release. The builder needs npm registry access; EC2 application startup does not.
 
 The workflow runs the full application tests against disposable PostGIS with email disabled. Packaging also checks standalone startup, `/health` and static asset serving. No tests use the production Neon database. The normal CI workflow also uses Node 22.
 
@@ -45,11 +50,11 @@ The workflow runs the full application tests against disposable PostGIS with ema
 
 Use the existing private general-purpose bucket **`bloodlink-artifacts-753974371855`** in **ap-southeast-2**. Confirm **Block Public Access**, **Bucket owner enforced** object ownership, **Versioning** and server-side encryption through your normal administration process. These scripts do not create or reconfigure the bucket. SSE-S3 avoids an additional customer-managed KMS dependency. Retain previous release versions for rollback; do not expire versions still referenced by a Launch Template.
 
-The automatic workflow uses the fixed `releases/` prefix, matching its scoped IAM policy. Uploads use immutable commit-based keys and conditional creation; existing keys are not overwritten. A failed rerun must not be worked around by replacing an already referenced object. Exact existing bytes may be reused; changed bytes require a new commit. The published object VersionId and trusted archive checksum become Launch Template inputs.
+The manual deployment command uses the fixed `releases/` prefix, matching the reviewed rollout policy. Uploads use immutable commit-based keys and conditional creation; existing keys are not overwritten. A failed rerun must not be worked around by replacing an already referenced object. Exact existing bytes may be reused; changed bytes require a new commit. The published object VersionId and trusted archive checksum become Launch Template inputs.
 
 Create the **S3 Gateway Endpoint** for Sydney and associate it with every private subnet route table used by the ASG. Its endpoint policy must allow the instance role to read the release prefix with `s3:GetObjectVersion`. Check instance egress rules, S3 prefix-list routing, DNS and network ACL return traffic. A gateway endpoint is Regional; keep the bucket in this Region. See [AWS S3 gateway endpoint requirements](https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-s3.html).
 
-Require TLS in the bucket policy. Restrict EC2 reads through the intended endpoint where appropriate. Do not apply an unconditional endpoint-only deny to all bucket operations: the GitHub Actions uploader reaches S3 outside this VPC endpoint. Conditional writes can also be enforced through a bucket policy; see [AWS conditional-write policies](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes-enforce.html).
+Require TLS in the bucket policy. Restrict EC2 reads through the intended endpoint where appropriate. Do not apply an unconditional endpoint-only deny to all bucket operations: the Mac publisher reaches S3 outside this VPC endpoint. Conditional writes can also be enforced through a bucket policy; see [AWS conditional-write policies](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes-enforce.html).
 
 ## Runtime configuration and Secrets Manager
 
@@ -90,21 +95,83 @@ The instance role needs `secretsmanager:GetSecretValue`. If the secret uses a cu
 
 ## IAM roles
 
-The automatic deployment policy is populated with the user-verified AMI, both ASG subnets, security group, key-pair name and actual application IAM role, in addition to the supplied account, bucket, ASG and Launch Template ID. Other JSON examples can still contain `${...}` placeholders, including runtime secret identifiers; render those separately before use. Review effective permissions in your account; the repository does not apply policies.
+The shared rollout policy example is populated with the user-verified AMI, both ASG subnets, security group, key-pair name and actual application IAM role, in addition to the supplied account, bucket, ASG and Launch Template ID. Other JSON examples can still contain `${...}` placeholders, including runtime secret identifiers; render those separately before use. Review effective permissions in your account; the repository does not apply policies.
 
 **EC2 instance profile:** trust the EC2 service and attach the rendered `ec2-instance-policy.json.example`. It permits the pinned release version and the selected runtime secret. No GitHub, npm, ASG modification or AWS administrator permissions are required. Use IMDSv2 for role credentials. The script never supplies static AWS keys.
 
 If artifact encryption uses a customer-managed KMS key instead of SSE-S3, add narrowly scoped `kms:Decrypt` for EC2 and allow that role in the key policy. That permission is separate from a Secrets Manager encryption key. The S3 service handles object decryption; bootstrap makes no direct KMS call.
 
-**GitHub deployment principal:** the automatic workflow uses the existing `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` secrets. Review `github-deployment-policy.json.example` and the [automatic deployment IAM section](AUTOMATIC-DEPLOYMENT.md#permissions-and-missing-permission-checks). It adds narrowly scoped template-version and ASG rollout permissions to artifact publication, plus permissions to verify existing objects and deployment health. No runtime secret read is required. The older uploader-only/OIDC templates are retained for reference and are not used by the automatic deployment job.
+**Mac deployment principal:** AWS CLI resolves the already configured `bloodlink-deploy` profile. The tool checks its account and shows its actual principal ARN for approval; the profile name does not imply that it is the former GitHub IAM user. It never reads, prints or copies credential-file contents. Review `github-deployment-policy.json.example` and the [shared deployment IAM inventory](AUTOMATIC-DEPLOYMENT.md#permissions-and-missing-permission-checks) against that principal's effective permissions. The historical filename does not make the example GitHub-only: it scopes S3 publication, template-version/ASG rollout and health reads, with no runtime secret read. No IAM grant or GitHub secret is created or changed by the manual command. Older uploader-only/OIDC templates remain reference material.
 
-The IAM section lists all 15 AWS API operations and distinguishes direct calls from launch-authorization checks. Keep caller `ec2:RunInstances` and profile-dependent `iam:PassRole` despite the ASG service-linked role. `s3:if-none-match` and the numbered-template update condition are supported; an explicit `sts:GetCallerIdentity` Allow is unnecessary. PassRole is scoped to `arn:aws:iam::753974371855:role/BloodLink-EC2-SSM-Role`, not its instance-profile ARN. The latest reported ASG uses explicit version **6** through a Mixed Instances Policy, with desired capacity **0**. The read-only connection test accepts that configuration; the production capacity gate blocks AWS publication and rollout. Neither the workflow nor helper starts instances or increases desired capacity to bypass it. Default version **5** is unchanged; this repository update did not access AWS.
+The IAM inventory lists all 15 rollout AWS API operations and distinguishes direct calls from launch-authorization checks. Keep caller `ec2:RunInstances` and profile-dependent `iam:PassRole` despite the ASG service-linked role. `s3:if-none-match` and the numbered-template update condition are supported; an explicit `sts:GetCallerIdentity` Allow is unnecessary. PassRole is scoped to `arn:aws:iam::753974371855:role/BloodLink-EC2-SSM-Role`, not its instance-profile ARN. Launch-tag and customer-managed KMS requirements still depend on the actual inherited configuration. An uploader-only profile is insufficient for rollout. The manual command never broadens permissions to make a failure pass.
 
-## GitHub configuration and publishing
+## Manual setup and read-only review
 
-Set the **repository variable** `AWS_TARGET_GROUP_ARN` to the full ARN of the existing instance target group attached to `blood-link-asg`. Keep the existing **GitHub secrets** `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` for the scoped deployment principal. Do not add database or Resend credentials to CI. Region, account, bucket, release prefix, ASG, expected Launch Template and public health URL are pinned in the deployment helper.
+Use Node.js 22, Git and AWS CLI v2 on the Mac. Authenticate through your existing approved CLI method; do not paste credentials into commands or add them to `.env`, Git or a builder. The command fixes the profile and Region to the values below and verifies account `753974371855`.
 
-Successful pushes to `production-readiness` run tests and package the release; deployment then requires the current branch tip and a passing read-only capacity gate. At desired capacity **0**, the workflow reports the block and skips S3 publication, template/ASG updates and instance refresh. Pull requests, `main` pushes and manual dispatches of the artifact workflow validate/package only. The separate AWS connection test is manual and strictly read-only. The automatic path preserves current User Data and creates a new artifact-only template version, then monitors an instance refresh. For mixed groups, version updates and recovery retain the complete Mixed Instances Policy, including overrides, instance requirements and distribution settings; they do not convert it into a simple Launch Template configuration. The helper rechecks capacity before mutations and verifies recovery by reading the ASG back. Coordinate other AWS configuration/scaling actions: these API reads/writes have no atomic compare-and-set against an external capacity change. Read [the first-deployment checklist and rollback instructions](AUTOMATIC-DEPLOYMENT.md) before enabling this behavior. The manual Mac-to-S3 build path is still available.
+```sh
+cd /Users/shounakjoshi/Documents/ChatGPT/BloodLink
+export AWS_PROFILE=bloodlink-deploy
+export AWS_REGION=ap-southeast-2
+npm run deploy:aws -- status
+```
+
+`status` is read-only and works without a compiled release. It reports the selected numeric template version and desired capacity. At **0**, rollout remains blocked; no approval prompt can override that, and no command automatically starts instances, changes desired/minimum/maximum capacity, or provisions a builder. A separately approved infrastructure activation must establish a positive healthy baseline before deployment is possible.
+
+Once the three AL2023 release files are available on the Mac, review their exact commit and paths. Replace the release-directory placeholder with your real existing output directory:
+
+```sh
+COMMIT_SHA="$(git rev-parse HEAD)"
+RELEASE_DIRECTORY='<absolute directory containing the three AL2023 release files>'
+npm run deploy:aws -- validate \
+  --directory "$RELEASE_DIRECTORY" \
+  --commit "$COMMIT_SHA"
+npm run deploy:aws -- plan \
+  --directory "$RELEASE_DIRECTORY" \
+  --commit "$COMMIT_SHA" \
+  --expected-version 6
+```
+
+`validate` is entirely offline: it checks the archive, SHA-256 sidecar and metadata without AWS access. `plan` validates the artifact and inspects AWS without writing to AWS. It checks the account, approved ASG/template relationship, current numeric version, entire mixed policy, bucket versioning, attached target group and positive healthy baseline. The target-group ARN must come from the real attached group; if multiple groups make selection ambiguous, supply the intended existing ARN through `AWS_TARGET_GROUP_ARN` rather than inventing it. User Data and runtime secrets are not printed.
+
+Version **6** is the currently reviewed baseline. After an authorized deployment changes the ASG's selected version, inspect `status` and provide that actual numeric value with `--expected-version`; `$Latest` and `$Default` remain rejected. A plan does not reserve AWS state or authorize a later deployment.
+
+## Release approval and rollout
+
+The rollout command below is an **AWS mutation command to review before authorizing**, not part of the read-only checks. Do not run it while capacity is zero or before the build and IAM/network prerequisites are approved:
+
+```sh
+npm run deploy:aws -- deploy \
+  --directory "$RELEASE_DIRECTORY" \
+  --commit "$COMMIT_SHA" \
+  --expected-version 6
+```
+
+Deployment requires a clean committed checkout whose HEAD equals the artifact commit. Modified/staged files and untracked non-ignored files block it; review `.DS_Store` and review ZIPs deliberately instead of letting a tool delete them. No stash, commit, push or cleanup is performed for you.
+
+After artifact verification and fresh read-only preflight, the tool shows the principal, destination, commit, SHA-256, template baseline and intended rollout. A live terminal must enter the exact phrase **`DEPLOY blood-link-asg <full commit SHA>`**. There is no `--yes` or environment-variable bypass. Refusal, closed input, noninteractive input or a zero-capacity read stops before AWS writes. Revalidation after approval and immediately before writes prevents approval of one artifact/configuration from being reused for changed inputs.
+
+Approved execution conditionally publishes the archive/checksum/metadata under `releases/<commit>/`, retains the archive's actual S3 VersionId, and changes only `ARTIFACT_KEY`, `ARTIFACT_VERSION_ID` and `ARTIFACT_SHA256` in the existing User Data. It verifies the inherited template settings before selecting a new explicit numeric version. The complete `MixedInstancesPolicy`, including overrides, instance requirements, weights and distribution settings, is preserved for update, refresh and recovery; it is never replaced with a simple `LaunchTemplate` configuration. The helper then monitors its instance refresh, all ASG instance versions/target health and the public `/health` response.
+
+Each attempt retains a new private receipt at `.next/aws-deployment-manual-<commit>-<unique value>.json`; it does not replace an earlier receipt. A local `.next/aws-deployment-manual.lock` prevents simultaneous deploy commands from this checkout. Do not remove a stale lock until you have verified that no deployment process is running. This lock cannot coordinate other Macs, AWS operators or scaling policies. AWS has no atomic compare-and-set between these reads and writes; coordinate external changes during the rollout.
+
+GitHub `ci.yml` and the AL2023 artifact workflow retain build/test/package checks without a production deployment job. The permissions workflow now runs only offline policy tests/comparison. The historical connection diagnostic is explicitly disabled, so no active Actions job authenticates to AWS. Its offline fixture tests remain available. No GitHub AWS secret is needed for CI.
+
+## Verify and recover a manual deployment
+
+Use the exact receipt path printed by the command:
+
+```sh
+DEPLOYMENT_RECEIPT='<absolute path to this deployment receipt>'
+npm run deploy:aws -- verify --receipt "$DEPLOYMENT_RECEIPT"
+npm run deploy:aws -- status
+```
+
+Verification is read-only. It checks the saved deployment identity/configuration against the current full mixed policy, intended instance versions, target health and public health. `/health` proves server availability, not database or email connectivity; complete the application checks below separately.
+
+If publication fails, existing immutable objects are retained and the ASG is not advanced. If a rollout fails after its ASG update, the shared engine attempts to cancel only its owned refresh and restore the saved full previous configuration while capacity stays positive and no external configuration change is observed. Restoration is reported only after readback. An uncertain response or failed cleanup is recorded for manual review. Restoring a launch pointer does **not** replace a partially refreshed fleet.
+
+Keep the **original** receipt for a failed or resumed deployment. Stop concurrent deployment attempts, inspect its previous configuration/refresh ID and read the current ASG before choosing a recovery action. A resumed attempt cannot reconstruct the first attempt's known-good policy from the current pointer. Use the [reviewed full-policy recovery procedure](AUTOMATIC-DEPLOYMENT.md#failure-handling-and-rollback), with `AWS_PROFILE=bloodlink-deploy` and Region `ap-southeast-2`, only after separate operator authorization. Recovery must never convert the mixed group to a simple template selection, use version aliases, overwrite an external change or raise capacity to bypass zero. A deliberate recovery refresh may be needed after assessing the actual fleet.
 
 ## Prepare the custom AMI
 
@@ -121,7 +188,7 @@ Do not bake application secrets, personal AWS CLI profiles or access keys into t
 3. Create a **new Launch Template version** and explicitly select it for the ASG. Enable **Elastic Load Balancing health checks on the ASG**, in addition to EC2 health checks, so failed application/bootstrap instances can be replaced. Configure sufficient health-check grace and instance warm-up for download/bootstrap; see [AWS ASG health-check behavior](https://docs.aws.amazon.com/autoscaling/ec2/userguide/health-checks-overview.html). If you use launch lifecycle hooks, arrange their completion separately; this script does not signal hooks or grant ASG permissions.
 4. Attach `bloodlink-target-group`, HTTP port 3000, health path **`/health`**, expected success **200**. The ALB's port 80 listener should redirect users to HTTPS. Preserve Host/protocol forwarding for sign-in checks.
 5. Validate one instance first. Review bootstrap logs, service status, local health, asset serving and the dependency network paths. A passing health probe confirms the server is running, not that Neon/Resend are reachable.
-6. For initial setup, validate the existing version and instance before enabling automation. Subsequent eligible production pushes use the reviewed automatic workflow to select a numbered artifact-only template version and monitor a refresh; follow its capacity, permissions and rollback prerequisites.
+6. Initial infrastructure activation is separate from this manual rollout command. Validate the existing version and a healthy baseline through the approved infrastructure process before deploying application changes. Subsequent application releases use the explicit Mac approval path above; GitHub pushes do not deploy.
 
 User Data downloads the pinned archive using the instance profile, verifies SHA-256 before extraction, retrieves configuration privately, activates a release under `/opt/bloodlink`, and enables `bloodlink.service`. It keeps prior releases for rollback. A rerun performs validation before replacing a running release and does not install new packages.
 
@@ -155,10 +222,10 @@ Use the bootstrap log path printed by the script for its dedicated log. Do not p
 
 After network dependencies are resolved, verify donor and requester sign-in, private route protection, saved coordinates and a designated test request. Verify that the separate worker processes it and that production cookies are secure over HTTPS. Send an intentional test email only to an inbox you control and confirm actual delivery. Restart/reboot a test instance to verify service recovery. No live AWS, ASG or email test is performed by preparing these files.
 
-For a new version, the automatic path publishes the reviewed commit's immutable archive and rolls out a verified artifact-only Launch Template version. Use the [automatic deployment recovery instructions](AUTOMATIC-DEPLOYMENT.md#failure-handling-and-rollback) on failure. For a reviewed manual rollback, select the prior **numeric Launch Template version** with its known archive and compatible configuration, then refresh instances after assessing availability. Retain the previous artifact, secret version and AMI. Local instance release history does not replace an ASG rollback plan.
+For a new version, the approval-gated Mac command publishes the reviewed commit's immutable archive and rolls out a verified artifact-only Launch Template version. Follow the manual verification/recovery section above on failure. For a separately authorized rollback, use the original receipt's **full previous mixed policy and numeric Launch Template version** with its known archive and compatible configuration, then perform a deliberate recovery refresh after assessing availability. Retain the previous artifact, secret version and AMI. Local instance release history does not replace an ASG rollback plan.
 
 Rollback of application files does **not** reverse PostgreSQL schema or data changes. The existing app checks/updates its schema at first DB connection; coordinate backups and schema compatibility before a rollout. No database migration or provider switch is added by this deployment work.
 
 ## Verification limits and remaining inputs
 
-The automatic deployment guide pins the supplied account, bucket/prefix, ASG, expected Launch Template ID and public URL. It discovers release VersionIds and verifies the actual ASG/template relationship at runtime; the current AWS state has not been inspected locally. Target-group ARN, runtime role/secret ARNs, inherited AMI/subnet/security-group identifiers and endpoint routing still need operator review. A local macOS check cannot prove AL2023 native compatibility; the Linux packaging workflow is the supported artifact validation path. IAM, actual bootstrap, ALB registration, rollback capacity and dependency connectivity require controlled testing in your AWS environment after configuration.
+The shared engine pins the supplied account, bucket/prefix, ASG, expected Launch Template ID and public URL. It discovers release VersionIds and verifies the actual ASG/template relationship at runtime. The reported version **6** and capacity **0** must be confirmed by read-only inspection; no production mutation is performed while preparing this implementation. The target-group ARN, profile's effective IAM permissions, runtime role/secret references, inherited resources and network routes still need operator review. A local macOS check cannot prove AL2023 native compatibility; build and smoke-test the actual compatible Linux artifact. IAM, bootstrap, ALB registration, rollback capacity and dependency connectivity require separately approved controlled testing. The current zero-capacity state and an unbuilt/unreviewed release are deployment blockers, not conditions this tool repairs automatically.

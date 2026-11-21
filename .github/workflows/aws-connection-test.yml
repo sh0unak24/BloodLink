@@ -9,7 +9,9 @@ permissions: {}
 jobs:
   connection-test:
     name: Verify AWS identity and deployment configuration
-    if: github.event_name == 'workflow_dispatch'
+    # Retained for offline diagnostic tests only. GitHub Actions is CI-only;
+    # inspect AWS from the Mac with npm run deploy:aws -- status instead.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:

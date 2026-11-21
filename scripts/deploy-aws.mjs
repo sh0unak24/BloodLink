@@ -182,7 +182,8 @@ export function assertHealthyFleet(group,targetHealth,config,version){
  for(const instance of instances)if(!targetHealth.TargetHealthDescriptions?.some(target=>target.Target?.Id===instance.InstanceId&&target.TargetHealth?.State==='healthy'))throw Error('A production ASG instance is not healthy in the configured target group.');
 }
 export async function productionPreflight({config,aws=awsJson}={}){
- if((await aws('sts','get-caller-identity')).Account!==config.account)throw Error('AWS credentials belong to a different account; deployment refused.');
+ const identity=await aws('sts','get-caller-identity');
+ if(identity.Account!==config.account)throw Error('AWS credentials belong to a different account; deployment refused.');
  if((await aws('s3api','get-bucket-versioning',['--bucket',config.bucket])).Status!=='Enabled')throw Error('The existing artifact bucket must have Versioning enabled.');
  const group=await groupFor(aws,config),templates=await aws('ec2','describe-launch-templates',['--launch-template-ids',config.launchTemplateId]);
  if(templates.LaunchTemplates?.length!==1||templates.LaunchTemplates[0].LaunchTemplateId!==config.launchTemplateId)throw Error('The expected Launch Template ID could not be verified.');
@@ -197,7 +198,7 @@ export async function productionPreflight({config,aws=awsJson}={}){
  if(active.length>1)throw Error('More than one active instance refresh requires operator review.');
  const targetHealth=await aws('elbv2','describe-target-health',['--target-group-arn',config.targetGroupArn]);
  if(!active.length)assertHealthyFleet(group,targetHealth,config);
- return {group,template,version,configuration,userData,active:active[0]};
+ return {group,template,version,configuration,userData,identity,active:active[0]};
 }
 
 export async function uploadImmutableRelease({release,commit,config,aws=awsJson}){
@@ -226,7 +227,7 @@ export async function uploadImmutableRelease({release,commit,config,aws=awsJson}
 
 async function writeState(config,state){await fs.mkdir(path.dirname(config.stateFile),{recursive:true,mode:0o700});await fs.writeFile(config.stateFile,JSON.stringify(state,null,2)+'\n',{mode:0o600});await fs.chmod(config.stateFile,0o600);}
 function sourceStillCurrent(group,source,config){if(!sameConfiguration(group,source.configuration,config)||!isDeepStrictEqual(group.TargetGroupARNs,source.group.TargetGroupARNs))throw Error('ASG configuration changed during deployment; refusing to overwrite another update.');}
-async function publicHealth(fetcher){
+export async function publicHealth(fetcher=fetch){
  const response=await fetcher(PRODUCTION.healthUrl,{redirect:'error',signal:AbortSignal.timeout(10_000),headers:{'Cache-Control':'no-cache'}});
  if(response.status!==200)throw Error('The public /health endpoint did not return HTTP 200.');
  const body=await response.json();if(body?.status!=='ok'||body?.service!=='bloodlink')throw Error('The public /health endpoint returned an unexpected response.');
@@ -290,8 +291,24 @@ async function recoverPointer({aws,config,state,sleep,now}){
  }
  throw updateError||Error('The previous full ASG configuration could not be verified after restoration.');
 }
-export async function deploy({directory,commit,env=process.env,aws=awsJson,sleep=pause,now=Date.now,fetcher=fetch}={}){
- assertDeploymentEvent(env,commit);const config=deploymentConfiguration(env),release=await validateRelease(directory,commit);
+export async function deploy(options={}){
+ assertDeploymentEvent(options.env||process.env,options.commit);
+ return runDeployment(options);
+}
+export class ApprovalDeclinedError extends Error{
+ constructor(){super('Manual deployment was not approved; no AWS mutation was performed.');this.code='APPROVAL_DECLINED';}
+}
+export function deploymentReview({config,source,release,commit}){
+ return {account:config.account,region:config.region,bucket:config.bucket,asg:config.asg,launchTemplateId:config.launchTemplateId,previousLaunchTemplateVersion:source.version,configurationKind:source.configuration.MixedInstancesPolicy?'mixed':'simple',previousAsgConfiguration:structuredClone(source.configuration),desiredCapacity:source.group.DesiredCapacity,targetGroupArn:config.targetGroupArn,principalArn:source.identity?.Arn,commit,archiveSha256:release.sha256,releaseKeys:Object.values(release.files).map(file=>'releases/'+commit+'/'+path.basename(file)),resumingRefreshId:source.active?.InstanceRefreshId};
+}
+export async function deployManually(options={}){
+ requireCommit(options.commit);
+ if(typeof options.approve!=='function')throw new ApprovalDeclinedError();
+ const expectedVersion=numericVersion(options.expectedVersion??'6');
+ return runDeployment({...options,manual:true,expectedVersion});
+}
+async function runDeployment({directory,commit,env=process.env,aws=awsJson,sleep=pause,now=Date.now,fetcher=fetch,manual=false,expectedVersion,approve}={}){
+ const config=deploymentConfiguration(env),release=await validateRelease(directory,commit);
  const state={schemaVersion:1,commit,asg:config.asg,launchTemplateId:config.launchTemplateId,bucket:config.bucket,phase:'preflight',rollbackRequired:false};
  const rawAws=aws;let pointerUpdateSubmitted=false,refreshStartSubmitted=false;
  // AWS has no atomic desired-capacity predicate for these writes. Re-read
@@ -314,6 +331,13 @@ export async function deploy({directory,commit,env=process.env,aws=awsJson,sleep
   state.previousLaunchTemplateVersion=source.version;state.configurationKind=source.configuration.MixedInstancesPolicy?'mixed':'simple';state.previousAsgConfiguration=source.configuration;await writeState(config,state);
   const expectedKey='releases/'+commit+'/'+release.filename;
   if(source.active&&(!sameConfiguration(source.active.DesiredConfiguration,source.configuration,config)||source.userData.artifact.key!==expectedKey||source.userData.artifact.sha256!==release.sha256))throw Error('An unrelated instance refresh is active; deployment refused.');
+  if(manual){
+   if(!source.configuration.MixedInstancesPolicy||source.version!==expectedVersion)throw Error('The manual deployment requires the reviewed MixedInstancesPolicy and expected numeric template version.');
+   if(!new RegExp('^arn:aws:(?:iam|sts)::'+config.account+':').test(source.identity?.Arn||''))throw Error('The manual AWS principal ARN could not be verified.');
+   if(await approve(deploymentReview({config,source,release,commit}))!==true)throw new ApprovalDeclinedError();
+   const afterApproval=await groupFor(aws,config);sourceStillCurrent(afterApproval,source,config);
+   if(afterApproval.DesiredCapacity!==source.group.DesiredCapacity)throw Error('Desired capacity changed during approval; review a fresh deployment plan.');
+  }
   const uploaded=await uploadImmutableRelease({release,commit,config,aws}),artifact=uploaded.archive;
   Object.assign(state,{phase:'artifact-published',artifactKey:artifact.key,artifactVersionId:artifact.versionId,artifactSha256:artifact.sha256});await writeState(config,state);
   const userData=patchUserData(source.template.LaunchTemplateData.UserData,artifact);

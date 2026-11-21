@@ -3,3 +3,30 @@ node_modules/
 .env*
 !.env.example
 .data/
+
+# Local machine files and private AWS/SSH material.
+.DS_Store
+.aws/
+.ssh/
+aws-credentials*
+credentials
+credentials.json
+credentials.csv
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa
+id_ed25519
+
+# Review exports and generated release/source files outside .next/.
+*-review.zip
+bloodlink-*.tar.gz
+bloodlink-*.tar.gz.sha256
+bloodlink-*.metadata.json
+bloodlink-source-*.builder.sh
+bloodlink-source-*.upload.json
+bloodlink-source-*.ec2.sh
+aws-deployment-*.json
+aws-deployment-manual.lock
+permissions-report.json

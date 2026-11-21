@@ -1,5 +1,7 @@
 # Read-only deployment permission verification
 
+The current Mac deployment command uses profile `bloodlink-deploy`; GitHub's artifact workflow is CI-only and the old Actions connection diagnostic is disabled. This separate simulator still targets the explicitly named former deployment IAM user below. Its live mode is applicable to the Mac profile only if that profile resolves to that exact user. Do not treat simulation of the old user as evidence for a different principal; use `npm run deploy:aws -- status` to inspect the Mac profile's actual identity and review its effective permissions separately.
+
 `scripts/verify-aws-permissions.mjs` compares the deployment implementation with the local example IAM policy and can request AWS IAM simulations. It never uploads an object, creates a template version, updates the ASG, starts or cancels a refresh, launches an instance, or changes capacity. Simulating one of those actions does **not** execute it.
 
 The target is IAM user `arn:aws:iam::753974371855:user/bloodlink-github-deployer` in account `753974371855`, Region `ap-southeast-2`. Configuration inspection requires `blood-link-asg` to use a Mixed Instances Policy with desired capacity **0** and explicit Launch Template `lt-07e111ef481d12102`, version **6**. Initial and final reads check that state; they do not lock against external changes between snapshots. The bucket is `bloodlink-artifacts-753974371855`. Passing this check does not activate production; the existing zero-capacity deployment safeguard remains in effect.
@@ -56,7 +58,7 @@ The report always retains `productionReady: false`. In particular, a successful 
 
 ## Complete deployment API inventory
 
-The helper and workflow use **15 distinct AWS API operations**, mapped to **14 direct IAM actions**. Repeated checks and recovery reuse these calls.
+The shared rollout helper uses **15 distinct AWS API operations**, mapped to **14 direct IAM actions**. Repeated checks and recovery reuse these calls. The CI-only artifact workflow makes none of these AWS calls.
 
 | AWS API | IAM authorization in the example policy |
 | --- | --- |
@@ -76,7 +78,7 @@ The helper and workflow use **15 distinct AWS API operations**, mapped to **14 d
 | ELBv2 `DescribeTargetGroups` | `elasticloadbalancing:DescribeTargetGroups` |
 | ELBv2 `DescribeTargetHealth` | `elasticloadbalancing:DescribeTargetHealth` |
 
-Two additional authorization dependencies bring the example to **16 IAM actions**: `ec2:RunInstances` and `iam:PassRole`. They are checked when Auto Scaling authorizes use of a template/version; neither is a direct deployment API invocation. The role resource is the actual role `arn:aws:iam::753974371855:role/BloodLink-EC2-SSM-Role`, not its similarly named instance-profile ARN. See [Auto Scaling launch authorization](https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-launch-template-permissions.html). GitHub branch-tip lookup and public `/health` probes add no AWS IAM action.
+Two additional authorization dependencies bring the example to **16 IAM actions**: `ec2:RunInstances` and `iam:PassRole`. They are checked when Auto Scaling authorizes use of a template/version; neither is a direct deployment API invocation. The role resource is the actual role `arn:aws:iam::753974371855:role/BloodLink-EC2-SSM-Role`, not its similarly named instance-profile ARN. See [Auto Scaling launch authorization](https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-launch-template-permissions.html). Public `/health` probes add no AWS IAM action.
 
 ## What the verification checks
 

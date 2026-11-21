@@ -73,7 +73,7 @@ test('offline verification inventories all 15 APIs and 16 permissions without an
 test('inventory drift, new authentication and direct workflow AWS commands require manual review',()=>{
  assert.throws(()=>inspectContract(helper+"\naws('ec2','terminate-instances',[])",workflow,policy),/inventory changed/);
  assert.throws(()=>inspectContract(helper,workflow+'\nrun: aws ec2 describe-images',policy),/Direct AWS/);
- assert.throws(()=>inspectContract(helper,workflow+'\nrole-to-assume: other',policy),/authentication changed/);
+ assert.throws(()=>inspectContract(helper,workflow+'\nrole-to-assume: other',policy),/CI-only/);
  const changed=structuredClone(policy);changed.Statement.push({Effect:'Allow',Action:'iam:SimulatePrincipalPolicy',Resource:'*'});assert.throws(()=>inspectContract(helper,workflow,changed),/action inventory changed/);
 });
 

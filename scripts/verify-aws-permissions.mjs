@@ -74,7 +74,7 @@ export function inspectContract(helper,workflow,policy){
  const statements=list(policy.Statement||[]),actions=[...new Set(statements.flatMap(statement=>list(statement.Action||[])))].sort();
  const expected=[...new Set([...Object.values(DEPLOYMENT_APIS).filter(Boolean),'ec2:RunInstances','iam:PassRole'])].sort();
  if(JSON.stringify(actions)!==JSON.stringify(expected))throw Error('Example IAM action inventory changed; review additional or missing actions.');
- if(!workflow.includes('secrets.AWS_ACCESS_KEY_ID')||!workflow.includes('secrets.AWS_SECRET_ACCESS_KEY')||/role-to-assume:|id-token:/.test(workflow))throw Error('Workflow AWS authentication changed; this verifier expects the reviewed IAM user credentials.');
+ if(/secrets\.AWS_|configure-aws-credentials|role-to-assume:|id-token:|node scripts\/deploy-aws(?:-manual)?\.mjs/.test(workflow))throw Error('GitHub artifact workflow must remain CI-only, without AWS authentication or deployment.');
  if(/\baws\s+[a-z0-9-]+\s+[a-z0-9-]+/.test(workflow))throw Error('Direct AWS workflow commands require an inventory review.');
  return Object.entries(DEPLOYMENT_APIS).map(([operation,iamAction])=>({operation,iamAction,note:iamAction?undefined:'GetCallerIdentity needs no explicit IAM Allow; it is tested as an actual read only.'}));
 }

@@ -1,5 +1,5 @@
 
-name: BloodLink AWS permissions test
+name: BloodLink offline permission policy CI
 
 on:
   workflow_dispatch:
@@ -9,58 +9,35 @@ permissions:
 
 jobs:
   verify-permissions:
-    name: Verify AWS deployment permissions
+    name: Check the local deployment policy without AWS access
     runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout production-readiness
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: production-readiness
           persist-credentials: false
 
       - name: Set up Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
 
-      - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-region: ap-southeast-2
-
-      - name: Verify AWS account
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"
-
-          if [ "$ACCOUNT_ID" != "753974371855" ]; then
-            echo "::error::Unexpected AWS account"
-            exit 1
-          fi
-
-          echo "AWS account verified"
-
-      - name: Run read-only permissions verifier
+      - name: Run offline policy tests and comparison
         id: verify
         shell: bash
-        env:
-          AWS_REGION: ap-southeast-2
-          AWS_DEFAULT_REGION: ap-southeast-2
         run: |
           set -euo pipefail
 
-          node scripts/verify-aws-permissions.mjs aws \
+          node --test scripts/aws-deployment-policy.test.mjs scripts/aws-permission-verification.test.mjs
+          node scripts/verify-aws-permissions.mjs offline \
             --commit "$(git rev-parse HEAD)" \
             --report permissions-report.json
 
       - name: Upload permissions report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bloodlink-aws-permissions-report
           path: permissions-report.json

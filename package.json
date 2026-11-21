@@ -6,6 +6,7 @@
     "dev": "node scripts/dev.mjs",
     "build": "next build",
     "start": "next start --hostname 0.0.0.0",
+    "deploy:aws": "node scripts/deploy-aws-manual.mjs",
     "worker": "node --env-file-if-exists=.env.local scripts/worker.mjs",
     "worker:production": "NODE_ENV=production node --env-file-if-exists=.env.local scripts/worker.mjs",
     "email:check": "node --env-file=.env.local scripts/email-check.mjs",

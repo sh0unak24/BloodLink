@@ -1,11 +1,11 @@
-name: BloodLink AWS production
+name: BloodLink AWS artifact CI
 
 on:
   push:
     branches: [main, production-readiness]
   pull_request:
     branches: [main, production-readiness]
-  # Manual runs build and test only. Production deployments require a push.
+  # Every event validates only; production releases are initiated from the Mac.
   workflow_dispatch:
 
 permissions:
@@ -13,8 +13,8 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
-  # Never cancel a production rollout when another commit is pushed.
-  cancel-in-progress: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/production-readiness') }}
+  # Superseded CI runs can stop safely; this workflow never deploys to AWS.
+  cancel-in-progress: true
 
 jobs:
   verify:
@@ -93,106 +93,4 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           compression-level: 0
-          retention-days: 14
-
-  deploy:
-    name: Deploy production and wait for healthy instances
-    needs: [verify, package]
-    if: >-
-      if: ${{ false }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    concurrency:
-      group: bloodlink-production-deployments
-      cancel-in-progress: false
-    permissions:
-      contents: read
-    env:
-      AWS_REGION: ap-southeast-2
-      AWS_TARGET_GROUP_ARN: ${{ vars.AWS_TARGET_GROUP_ARN }}
-      AWS_DEPLOYMENT_STATE_FILE: .next/aws-deployment-state.json
-    steps:
-      - name: Check out this push
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Set up Node.js 22
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '22'
-      - name: Validate deployment configuration
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-          [[ "$AWS_TARGET_GROUP_ARN" =~ ^arn:aws:elasticloadbalancing:ap-southeast-2:753974371855:targetgroup/[A-Za-z0-9-]+/[a-f0-9]{16}$ ]] || { echo 'Configure AWS_TARGET_GROUP_ARN with the existing BloodLink target group ARN in account 753974371855, ap-southeast-2.' >&2; exit 1; }
-          [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
-      - name: Download this run's validated bundle
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: bloodlink-aws-${{ github.sha }}
-          path: .next/aws-artifacts
-      - name: Verify archive checksum and target metadata
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-          cd .next/aws-artifacts
-          sha256sum --check "bloodlink-$GITHUB_SHA.tar.gz.sha256"
-          python3 - <<'PY'
-          import hashlib, json, os, pathlib
-          sha = os.environ['GITHUB_SHA']
-          archive = pathlib.Path('bloodlink-' + sha + '.tar.gz')
-          metadata = json.loads(pathlib.Path('bloodlink-' + sha + '.metadata.json').read_text())
-          digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-          assert metadata['gitCommit'] == sha and metadata['artifact'] == archive.name
-          assert metadata['sha256'] == digest and metadata['platform'] == 'linux'
-          assert metadata['architecture'] == 'x64' and metadata['nodeMajor'] == 22
-          assert metadata['operatingSystem'] == 'Amazon Linux 2023'
-          PY
-      # A delayed older workflow must not roll production back to an old push.
-      - name: Confirm this push is still the production branch tip
-        id: latest
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-          latest="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/production-readiness" --jq '.object.sha')"
-          [[ "$latest" =~ ^[a-f0-9]{40}$ ]] || { echo 'Could not verify the current production branch commit.' >&2; exit 1; }
-          if [[ "$latest" == "$GITHUB_SHA" ]]; then
-            echo 'current=true' >> "$GITHUB_OUTPUT"
-          else
-            echo 'current=false' >> "$GITHUB_OUTPUT"
-            echo 'A newer production commit exists; this older run will not access AWS or deploy.' >> "$GITHUB_STEP_SUMMARY"
-          fi
-      - name: Configure the existing AWS deployment credentials
-        if: steps.latest.outputs.current == 'true'
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
-        with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-region: ap-southeast-2
-          allowed-account-ids: '753974371855'
-          mask-aws-account-id: true
-          unset-current-credentials: true
-      - name: Check production capacity without changing it
-        id: capacity
-        if: steps.latest.outputs.current == 'true'
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-          node scripts/deploy-aws.mjs check-capacity --commit "$GITHUB_SHA"
-      - name: Publish validated release and refresh only the production ASG
-        if: steps.latest.outputs.current == 'true' && steps.capacity.outputs.allowed == 'true'
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-          node scripts/deploy-aws.mjs deploy --directory .next/aws-artifacts --commit "$GITHUB_SHA"
-      - name: Retain deployment recovery identifiers
-        if: always() && steps.latest.outputs.current == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: bloodlink-deployment-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .next/aws-deployment-state.json
-          include-hidden-files: true
-          if-no-files-found: ignore
           retention-days: 14

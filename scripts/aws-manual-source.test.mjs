@@ -6,7 +6,7 @@ import os from 'node:os';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {createHash} from 'node:crypto';
-import {allowedSourcePath,sanitizedGitEnvironment,instanceProfileEnvironment,createSource,verifySource,checkDisk,publishRelease,uploadSource,ec2BootstrapCommands,saveUploadReceipt} from './manual-aws.mjs';
+import {allowedSourcePath,sanitizedGitEnvironment,instanceProfileEnvironment,localProfileEnvironment,createSource,verifySource,checkDisk,publishRelease,uploadSource,ec2BootstrapCommands,saveUploadReceipt} from './manual-aws.mjs';
 
 const execute=promisify(execFile);
 async function command(root,args){return (await execute('git',['-c','user.name=Source fixture','-c','user.email=source-fixture@example.test','-c','commit.gpgsign=false','-c','core.hooksPath=/dev/null','-c','core.fsmonitor=false',...args],{cwd:root,env:sanitizedGitEnvironment(),encoding:'utf8'})).stdout.trim();}
@@ -95,6 +95,15 @@ test('Git and EC2 publishing environments cannot inherit credential or Git routi
  const aws=instanceProfileEnvironment({PATH:'/fixture/bin',AWS_PROFILE:'private',AWS_ACCESS_KEY_ID:'fixture-key',AWS_SECRET_ACCESS_KEY:'fixture-secret',AWS_WEB_IDENTITY_TOKEN_FILE:'/private/token',AWS_CONTAINER_CREDENTIALS_FULL_URI:'http://attacker.invalid',AWS_ENDPOINT_URL_S3:'https://attacker.invalid',AWS_SHARED_CREDENTIALS_FILE:'/private/creds'});
  for(const name of ['AWS_PROFILE','AWS_ACCESS_KEY_ID','AWS_SECRET_ACCESS_KEY','AWS_WEB_IDENTITY_TOKEN_FILE','AWS_CONTAINER_CREDENTIALS_FULL_URI','AWS_ENDPOINT_URL_S3'])assert.equal(aws[name],undefined,name);
  assert.equal(aws.AWS_SHARED_CREDENTIALS_FILE,'/dev/null');assert.equal(aws.AWS_CONFIG_FILE,'/dev/null');assert.equal(aws.AWS_EC2_METADATA_SERVICE_ENDPOINT,'http://169.254.169.254');assert.equal(aws.AWS_EC2_METADATA_V1_DISABLED,'true');
+});
+
+test('source Git, Mac profile and EC2 environments filter credential names before reading their values',()=>{
+ const source={PATH:'/fixture/bin'};
+ for(const key of ['AWS_ACCESS_KEY_ID','AWS_SECRET_ACCESS_KEY','AWS_SESSION_TOKEN','AWS_WEB_IDENTITY_TOKEN_FILE','AWS_PROFILE','AWS_ENDPOINT_URL_S3'])Object.defineProperty(source,key,{enumerable:true,get(){assert.fail('Credential/routing override must not be read: '+key);}});
+ for(const prepare of [sanitizedGitEnvironment,instanceProfileEnvironment,localProfileEnvironment]){
+  const env=prepare(source);assert.equal(env.AWS_ACCESS_KEY_ID,undefined);assert.equal(env.AWS_SECRET_ACCESS_KEY,undefined);assert.equal(env.AWS_SESSION_TOKEN,undefined);assert.equal(env.PATH,'/fixture/bin');
+ }
+ const env=localProfileEnvironment(source);assert.equal(env.AWS_PROFILE,'bloodlink-deploy');assert.equal(env.AWS_REGION,'ap-southeast-2');
 });
 
 test('disk checks validate the selected filesystem and invalid release metadata is rejected without AWS calls',async()=>fixture(async directory=>{
