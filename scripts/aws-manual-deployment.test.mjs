@@ -70,7 +70,7 @@ async function infrastructure(options={}){
    if(operation==='describe-auto-scaling-groups')return {AutoScalingGroups:[structuredClone(group)]};
    if(operation==='describe-instance-refreshes'){
     if(!active)return {InstanceRefreshes:[]};
-    if(args.includes('--instance-refresh-ids')){
+    if(args.includes('--instance-refresh-ids')&&['Pending','InProgress'].includes(active.Status)){
      refreshReads++;active.Status=options.failRefresh?'Failed':refreshReads===1?'InProgress':'Successful';
      if(active.Status==='Successful'||options.partialFleet)group.Instances=group.Instances.map(instance=>({...instance,LaunchTemplate:reference(7)}));
     }
@@ -83,10 +83,13 @@ async function infrastructure(options={}){
     group.MixedInstancesPolicy=policy;return {};
    }
    if(operation==='start-instance-refresh'){
+    if(options.refreshConflict)throw new AwsOperationError(service,operation,'InstanceRefreshInProgress');
     if(options.failRefreshStart)throw new AwsOperationError(service,operation,'AccessDenied');
-    const desired=JSON.parse(parameter(args,'--desired-configuration')),preferences=JSON.parse(parameter(args,'--preferences'));
-    assert.deepEqual(Object.keys(desired),['MixedInstancesPolicy']);assert.deepEqual(desired.MixedInstancesPolicy,group.MixedInstancesPolicy);assert.equal(preferences.AutoRollback,false);assert.equal(preferences.MinHealthyPercentage,100);
-    active={InstanceRefreshId:'owned-manual-fixture-refresh',Status:'Pending',DesiredConfiguration:desired};return {InstanceRefreshId:active.InstanceRefreshId};
+    const preferences=JSON.parse(parameter(args,'--preferences'));
+    assert.equal(args.includes('--desired-configuration'),false);assert.equal(Object.hasOwn(preferences,'SkipMatching'),false);assert.equal(preferences.AutoRollback,false);assert.equal(preferences.MinHealthyPercentage,100);
+    active={InstanceRefreshId:'owned-manual-fixture-refresh',Status:'Pending'};
+    if(options.ambiguousStart)throw new AwsOperationError(service,operation,'RequestTimeout');
+    return {InstanceRefreshId:active.InstanceRefreshId};
    }
    if(operation==='cancel-instance-refresh'){assert.ok(active);active.Status='Cancelled';return {InstanceRefreshId:active.InstanceRefreshId};}
   }
@@ -142,11 +145,35 @@ test('approved deployment reuses immutable artifacts, preserves the full mixed p
  const options={...args,aws:api.aws,confirm:async review=>{approvals++;assert.deepEqual(review.previousAsgConfiguration,api.original);assert.equal(review.desiredCapacity,1);return true;},checkCheckout:async value=>{checkouts++;assert.equal(value.requireClean,true);assert.equal(value.commit,commit);return {commit,dirty:false};}};
  const state=await runManualDeployment(options),expected=asgTemplateConfiguration({MixedInstancesPolicy:api.original.MixedInstancesPolicy},{version:'7'});
  assert.equal(state.phase,'successful');assert.equal(state.newLaunchTemplateVersion,'7');assert.equal(state.artifactSha256,args.sha256);assert.equal(state.artifactVersionId,'immutable-fixture-version-0');assert.equal(api.objects.size,3);assert.deepEqual(asgTemplateConfiguration(api.group),expected);
+ assert.equal(state.refreshMode,'group-configuration');assert.equal(state.refreshStartOutcome,'accepted');assert.equal(api.active.DesiredConfiguration,undefined);
  assert.deepEqual(api.group.MixedInstancesPolicy.LaunchTemplate.Overrides[0].InstanceRequirements,api.original.MixedInstancesPolicy.LaunchTemplate.Overrides[0].InstanceRequirements);assert.deepEqual(api.group.MixedInstancesPolicy.InstancesDistribution,api.original.MixedInstancesPolicy.InstancesDistribution);assert.equal(api.group.MixedInstancesPolicy.LaunchTemplate.Overrides[0].LaunchTemplateSpecification.Version,'7');assert.equal(api.group.LaunchTemplate,null);assert.equal(api.group.DesiredCapacity,1);
  const originalReceipt=await fs.readFile(state.receipt,'utf8');assert.doesNotMatch(originalReceipt,/UserData|private-setting-must-never-appear|IamInstanceProfile/);assert.equal((await fs.stat(state.receipt)).mode&0o777,0o600);
  const second=await runManualDeployment({...options,expectedVersion:'7',confirm:async()=>{approvals++;return true;}});assert.equal(second.phase,'already-deployed');assert.notEqual(second.receipt,state.receipt);assert.equal(await fs.readFile(state.receipt,'utf8'),originalReceipt);assert.equal(approvals,2);assert.equal(checkouts,4);
  assert.equal(api.calls.filter(call=>call.operation==='create-launch-template-version').length,1);assert.equal(api.calls.filter(call=>call.operation==='start-instance-refresh').length,1);assert.equal(api.calls.filter(call=>call.operation==='get-object').length,3);
  for(const call of api.calls.filter(call=>call.operation==='update-auto-scaling-group'))assert.ok(call.args.every(argument=>!/^--(?:desired-capacity|min-size|max-size|launch-template)$/.test(argument)));
+}));
+
+test('manual plans and new deployments refuse active refreshes without assuming ownership or asking approval',()=>fixture(async args=>{
+ const api=await infrastructure();api.active={InstanceRefreshId:'external-attribute-refresh',Status:'InProgress'};let approvals=0;
+ await assert.rejects(()=>manualPlan({...args,aws:api.aws}),/Active refreshes are never adopted/);
+ await assert.rejects(()=>runManualDeployment({...args,aws:api.aws,confirm:async()=>{approvals++;return true;}}),/Active refreshes are never adopted/);
+ assert.equal(approvals,0);assert.equal(mutations(api).length,0);assert.equal(api.active.Status,'InProgress');
+}));
+
+test('manual uncertain refresh starts retain the private receipt and surface recovery without retrying or restoring',()=>fixture(async args=>{
+ const api=await infrastructure({ambiguousStart:true}),{failure,state}=await savedFailure(()=>runManualDeployment({...args,aws:api.aws,confirm:async()=>true}));
+ assert.equal(state.refreshMode,'group-configuration');assert.equal(state.refreshStartOutcome,'uncertain');assert.equal(state.rollbackRequired,true);assert.equal(state.pointerRestored,undefined);assert.equal(state.instanceRefreshId,undefined);
+ assert.match(state.recovery,/no retry, adoption, cancellation or pointer restoration/);assert.equal(failure.deploymentRecovery.refreshStartOutcome,'uncertain');assert.equal(failure.deploymentRecovery.rollbackRequired,true);
+ assert.equal(api.calls.filter(c=>c.operation==='start-instance-refresh').length,1);assert.equal(api.calls.filter(c=>c.operation==='cancel-instance-refresh').length,0);assert.equal(api.calls.filter(c=>c.operation==='update-auto-scaling-group').length,1);
+ assert.equal(api.group.MixedInstancesPolicy.LaunchTemplate.LaunchTemplateSpecification.Version,'7');assert.equal(api.group.DesiredCapacity,1);assert.equal((await fs.stat(failure.receipt)).mode&0o777,0o600);
+ assert.doesNotMatch(await fs.readFile(failure.receipt,'utf8'),/UserData|private-setting-must-never-appear/);
+}));
+
+test('a refresh-in-progress API rejection prevents restoration even when history does not yet expose the conflict',()=>fixture(async args=>{
+ const api=await infrastructure({refreshConflict:true}),{failure,state}=await savedFailure(()=>runManualDeployment({...args,aws:api.aws,confirm:async()=>true}));
+ assert.equal(state.refreshStartOutcome,'rejected');assert.equal(state.refreshConflict,true);assert.equal(state.rollbackRequired,true);assert.equal(state.pointerRestored,undefined);assert.equal(state.instanceRefreshId,undefined);assert.equal(failure.deploymentRecovery.refreshConflict,true);
+ assert.match(state.recovery,/another instance refresh in progress/);assert.equal(api.calls.filter(c=>c.operation==='start-instance-refresh').length,1);assert.equal(api.calls.filter(c=>c.operation==='cancel-instance-refresh').length,0);assert.equal(api.calls.filter(c=>c.operation==='update-auto-scaling-group').length,1);
+ assert.equal(api.group.MixedInstancesPolicy.LaunchTemplate.LaunchTemplateSpecification.Version,'7');assert.equal(api.group.DesiredCapacity,1);
 }));
 
 test('receipt verification rechecks the complete policy, pinned artifact and healthy fleet using reads only',()=>fixture(async args=>{

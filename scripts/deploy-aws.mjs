@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import {createReadStream} from 'node:fs';
-import {createHash} from 'node:crypto';
+import {createHash,randomBytes} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {promisify,isDeepStrictEqual} from 'node:util';
 import {pathToFileURL} from 'node:url';
@@ -143,6 +143,15 @@ function sameConfiguration(value,expected,config){
 function configurationArguments(configuration){
  return configuration.MixedInstancesPolicy?['--mixed-instances-policy',JSON.stringify(configuration.MixedInstancesPolicy)]:['--launch-template',JSON.stringify(configuration.LaunchTemplate)];
 }
+export function instanceRefreshRequest(group,configuration){
+ const attributeBased=configuration.MixedInstancesPolicy?.LaunchTemplate.Overrides?.some(override=>Object.hasOwn(override,'InstanceRequirements'));
+ const warmup=Number.isInteger(group.DefaultInstanceWarmup)&&group.DefaultInstanceWarmup>=0?group.DefaultInstanceWarmup:180;
+ const preferences={MinHealthyPercentage:100,MaxHealthyPercentage:110,InstanceWarmup:warmup,AutoRollback:false,ScaleInProtectedInstances:'Wait',StandbyInstances:'Wait'};
+ // Attribute-based selection rejects either parameter, even SkipMatching:false.
+ // Its refresh uses the complete policy already pinned on the ASG instead.
+ if(!attributeBased)preferences.SkipMatching=true;
+ return {mode:attributeBased?'group-configuration':'desired-configuration',preferences,configurationArguments:attributeBased?[]:['--desired-configuration',JSON.stringify(configuration)]};
+}
 export class ZeroDesiredCapacityError extends Error{
  constructor(){super('Production rollout blocked: desired capacity is 0; positive desired capacity requires separate approval.');this.code='ZERO_DESIRED_CAPACITY';}
 }
@@ -174,6 +183,12 @@ async function refreshesFor(aws,config){
  result.InstanceRefreshes.forEach(assertKnownRefresh);return result.InstanceRefreshes;
 }
 function assertKnownRefresh(refresh){if(!activeStatuses.has(refresh.Status)&&!terminalStatuses.has(refresh.Status))throw Error('AWS returned an unknown instance refresh status; manual inspection is required.');}
+async function ownedRefreshFor(aws,config,id){
+ const response=await aws('autoscaling','describe-instance-refreshes',['--auto-scaling-group-name',config.asg,'--instance-refresh-ids',id]);
+ const refresh=response.InstanceRefreshes?.[0];
+ if(response.InstanceRefreshes?.length!==1||refresh?.InstanceRefreshId!==id||refresh.AutoScalingGroupName&&refresh.AutoScalingGroupName!==config.asg)throw Error('The owned instance refresh cannot be verified; manual inspection is required.');
+ assertKnownRefresh(refresh);return refresh;
+}
 export function assertHealthyFleet(group,targetHealth,config,version){
  assertGroup(group,config);const instances=group.Instances||[];
  let capacity=0;
@@ -195,7 +210,7 @@ export async function productionPreflight({config,aws=awsJson}={}){
  if(targets.TargetGroups?.length!==1||target.TargetGroupArn!==config.targetGroupArn||target.TargetType!=='instance'||target.HealthCheckPath!=='/health'||target.Matcher?.HttpCode!=='200')throw Error('Verify the existing instance target group uses /health and a 200 health matcher.');
  const refreshes=await refreshesFor(aws,config);refreshes.forEach(assertKnownRefresh);
  const active=refreshes.filter(refresh=>activeStatuses.has(refresh.Status));
- if(active.length>1)throw Error('More than one active instance refresh requires operator review.');
+ if(active.length)throw Error('An active instance refresh already exists; inspect its original receipt before retrying. Active refreshes are never adopted by a new deployment.');
  const targetHealth=await aws('elbv2','describe-target-health',['--target-group-arn',config.targetGroupArn]);
  if(!active.length)assertHealthyFleet(group,targetHealth,config);
  return {group,template,version,configuration,userData,identity,active:active[0]};
@@ -225,7 +240,12 @@ export async function uploadImmutableRelease({release,commit,config,aws=awsJson}
  }finally{await fs.rm(directory,{recursive:true,force:true});}
 }
 
-async function writeState(config,state){await fs.mkdir(path.dirname(config.stateFile),{recursive:true,mode:0o700});await fs.writeFile(config.stateFile,JSON.stringify(state,null,2)+'\n',{mode:0o600});await fs.chmod(config.stateFile,0o600);}
+async function writeState(config,state){
+ await fs.mkdir(path.dirname(config.stateFile),{recursive:true,mode:0o700});
+ const temporary=config.stateFile+'.'+randomBytes(12).toString('hex')+'.tmp';let handle;
+ try{handle=await fs.open(temporary,'wx',0o600);await handle.writeFile(JSON.stringify(state,null,2)+'\n');await handle.sync();await handle.close();handle=undefined;await fs.rename(temporary,config.stateFile);}
+ finally{if(handle)await handle.close();await fs.rm(temporary,{force:true});}
+}
 function sourceStillCurrent(group,source,config){if(!sameConfiguration(group,source.configuration,config)||!isDeepStrictEqual(group.TargetGroupARNs,source.group.TargetGroupARNs))throw Error('ASG configuration changed during deployment; refusing to overwrite another update.');}
 export async function publicHealth(fetcher=fetch){
  const response=await fetcher(PRODUCTION.healthUrl,{redirect:'error',signal:AbortSignal.timeout(10_000),headers:{'Cache-Control':'no-cache'}});
@@ -235,9 +255,8 @@ export async function publicHealth(fetcher=fetch){
 export async function monitorRefresh({aws=awsJson,config,refreshId,version,configuration,sleep=pause,now=Date.now,timeoutMs=60*60_000,fetcher=fetch}){
  const deadline=now()+timeoutMs;let lastStatus='';
  while(now()<deadline){
-  const refresh=(await aws('autoscaling','describe-instance-refreshes',['--auto-scaling-group-name',config.asg,'--instance-refresh-ids',refreshId])).InstanceRefreshes?.[0];
-  if(!refresh||refresh.InstanceRefreshId!==refreshId)throw Error('The owned instance refresh cannot be verified.');
-  assertKnownRefresh(refresh);
+  const refresh=await ownedRefreshFor(aws,config,refreshId);
+  if(refresh.DesiredConfiguration&&configuration&&!sameConfiguration(refresh.DesiredConfiguration,configuration,config))throw Error('The owned refresh desired configuration differs from the saved deployment.');
   if(refresh.Status!==lastStatus){console.log('Instance refresh status:',refresh.Status);lastStatus=refresh.Status;}
   if(terminalStatuses.has(refresh.Status)&&refresh.Status!=='Successful')throw Error('Instance refresh ended with '+refresh.Status+'; inspect AWS scaling activity and saved recovery identifiers.');
   const group=await groupFor(aws,config);
@@ -255,6 +274,12 @@ export async function monitorRefresh({aws=awsJson,config,refreshId,version,confi
 // rollback refresh; silently claiming that pointer restoration rolls back a fleet
 // would conceal a partial deployment. Never cancel a refresh owned by someone else.
 async function recoverPointer({aws,config,state,sleep,now}){
+ if(state.refreshConflict){
+  state.rollbackRequired=true;state.recovery='AWS reported another instance refresh in progress; no cancellation or pointer restoration was attempted. Reconcile the conflicting refresh using the original receipt, even if history is currently empty.';return;
+ }
+ if(['submitting','uncertain'].includes(state.refreshStartOutcome)){
+  state.rollbackRequired=true;state.recovery='Instance refresh start outcome is uncertain; no retry, adoption, cancellation or pointer restoration was attempted. Use the original receipt and reconcile AWS state manually, even if refresh history is currently empty.';return;
+ }
  if(!state.pointerUpdateAttempted&&!state.instanceRefreshId)return;
  state.rollbackRequired=true;
  let group=await groupFor(aws,config);
@@ -270,14 +295,22 @@ async function recoverPointer({aws,config,state,sleep,now}){
  if(!sameConfiguration(group,state.newAsgConfiguration,config)){state.recovery='ASG changed externally; no rollback mutation performed';return;}
  let active=(await refreshesFor(aws,config)).filter(refresh=>activeStatuses.has(refresh.Status));
  if(active.some(refresh=>refresh.InstanceRefreshId!==state.instanceRefreshId)){state.recovery='Unowned active refresh; operator recovery required';return;}
- if(active.length){
+ const owned=state.instanceRefreshId?await ownedRefreshFor(aws,config,state.instanceRefreshId):null;
+ if(owned&&activeStatuses.has(owned.Status)){
   const cancelled=await aws('autoscaling','cancel-instance-refresh',['--auto-scaling-group-name',config.asg]);
   if(cancelled.InstanceRefreshId!==state.instanceRefreshId)throw Error('Cancellation of the owned refresh could not be verified.');
   const deadline=now()+5*60_000;
-  while(active.length&&now()<deadline){await sleep(5000);active=(await refreshesFor(aws,config)).filter(refresh=>activeStatuses.has(refresh.Status));if(active.some(refresh=>refresh.InstanceRefreshId!==state.instanceRefreshId))throw Error('An unowned refresh appeared during recovery.');}
-  if(active.length)throw Error('Owned refresh cancellation is still pending; operator recovery is required.');
+  while(true){
+   active=(await refreshesFor(aws,config)).filter(refresh=>activeStatuses.has(refresh.Status));
+   if(active.some(refresh=>refresh.InstanceRefreshId!==state.instanceRefreshId))throw Error('An unowned refresh appeared during recovery.');
+   const current=await ownedRefreshFor(aws,config,state.instanceRefreshId);
+   if(!activeStatuses.has(current.Status)&&!active.length)break;
+   if(now()>=deadline)throw Error('Owned refresh cancellation is still pending; operator recovery is required.');
+   await sleep(5000);
+  }
  }
- if(!state.pointerUpdateAttempted){state.recovery='Owned resumed refresh stopped; use the original deployment receipt to review and restore the known-good configuration';return;}
+ else if(active.length)throw Error('The owned refresh is not terminal in all readbacks; operator recovery is required.');
+ if(!state.pointerUpdateAttempted){state.recovery='Owned refresh stopped without a pointer change in this attempt; use the original deployment receipt to review the fleet and known-good configuration';return;}
  group=await groupFor(aws,config);
  if(!sameConfiguration(group,state.newAsgConfiguration,config))throw Error('ASG changed externally during recovery; pointer was not restored.');
  let updateError;
@@ -299,7 +332,7 @@ export class ApprovalDeclinedError extends Error{
  constructor(){super('Manual deployment was not approved; no AWS mutation was performed.');this.code='APPROVAL_DECLINED';}
 }
 export function deploymentReview({config,source,release,commit}){
- return {account:config.account,region:config.region,bucket:config.bucket,asg:config.asg,launchTemplateId:config.launchTemplateId,previousLaunchTemplateVersion:source.version,configurationKind:source.configuration.MixedInstancesPolicy?'mixed':'simple',previousAsgConfiguration:structuredClone(source.configuration),desiredCapacity:source.group.DesiredCapacity,targetGroupArn:config.targetGroupArn,principalArn:source.identity?.Arn,commit,archiveSha256:release.sha256,releaseKeys:Object.values(release.files).map(file=>'releases/'+commit+'/'+path.basename(file)),resumingRefreshId:source.active?.InstanceRefreshId};
+ return {account:config.account,region:config.region,bucket:config.bucket,asg:config.asg,launchTemplateId:config.launchTemplateId,previousLaunchTemplateVersion:source.version,configurationKind:source.configuration.MixedInstancesPolicy?'mixed':'simple',previousAsgConfiguration:structuredClone(source.configuration),desiredCapacity:source.group.DesiredCapacity,targetGroupArn:config.targetGroupArn,principalArn:source.identity?.Arn,commit,archiveSha256:release.sha256,releaseKeys:Object.values(release.files).map(file=>'releases/'+commit+'/'+path.basename(file)),refreshMode:instanceRefreshRequest(source.group,source.configuration).mode};
 }
 export async function deployManually(options={}){
  requireCommit(options.commit);
@@ -315,6 +348,12 @@ async function runDeployment({directory,commit,env=process.env,aws=awsJson,sleep
  // immediately before every mutation, including recovery, and fail closed.
  aws=async(service,operation,args=[])=>{
   if(deploymentWrites.has(service+':'+operation)){
+   if(service==='autoscaling'){
+    const active=(await refreshesFor(rawAws,config)).filter(refresh=>activeStatuses.has(refresh.Status));
+    if(operation==='cancel-instance-refresh'){
+     if(active.length!==1||!state.instanceRefreshId||active[0].InstanceRefreshId!==state.instanceRefreshId)throw Error('Cancellation requires exactly the owned active refresh; manual review is required.');
+    }else if(active.length)throw Error('An active instance refresh appeared before a deployment mutation; refusing to overwrite or adopt it.');
+   }
    const current=await groupFor(rawAws,config);
    if(service==='autoscaling'){
     const expected=operation==='update-auto-scaling-group'&&state.phase==='updating-asg'?state.previousAsgConfiguration:state.newAsgConfiguration;
@@ -329,8 +368,6 @@ async function runDeployment({directory,commit,env=process.env,aws=awsJson,sleep
  try{
   const source=await productionPreflight({config,aws});
   state.previousLaunchTemplateVersion=source.version;state.configurationKind=source.configuration.MixedInstancesPolicy?'mixed':'simple';state.previousAsgConfiguration=source.configuration;await writeState(config,state);
-  const expectedKey='releases/'+commit+'/'+release.filename;
-  if(source.active&&(!sameConfiguration(source.active.DesiredConfiguration,source.configuration,config)||source.userData.artifact.key!==expectedKey||source.userData.artifact.sha256!==release.sha256))throw Error('An unrelated instance refresh is active; deployment refused.');
   if(manual){
    if(!source.configuration.MixedInstancesPolicy||source.version!==expectedVersion)throw Error('The manual deployment requires the reviewed MixedInstancesPolicy and expected numeric template version.');
    if(!new RegExp('^arn:aws:(?:iam|sts)::'+config.account+':').test(source.identity?.Arn||''))throw Error('The manual AWS principal ARN could not be verified.');
@@ -367,25 +404,27 @@ async function runDeployment({directory,commit,env=process.env,aws=awsJson,sleep
   }else{state.newLaunchTemplateVersion=version;state.newAsgConfiguration=source.configuration;}
   const current=await groupFor(aws,config);if(!sameConfiguration(current,state.newAsgConfiguration,config))throw Error('The ASG did not retain the explicit deployment version and policy.');
   let active=(await refreshesFor(aws,config)).filter(refresh=>activeStatuses.has(refresh.Status));
-  if(active.some(refresh=>!sameConfiguration(refresh.DesiredConfiguration,state.newAsgConfiguration,config)))throw Error('An unrelated refresh appeared; deployment will not replace it.');
+  if(active.length)throw Error('An active instance refresh appeared; deployment will not adopt or replace it.');
   if(!active.length&&userData===source.template.LaunchTemplateData.UserData){
    try{assertHealthyFleet(current,await aws('elbv2','describe-target-health',['--target-group-arn',config.targetGroupArn]),config,version);await publicHealth(fetcher);state.phase='already-deployed';await writeState(config,state);return state;}catch(error){if(error instanceof AwsOperationError)throw error;}
   }
   if(!active.length){
-   const warmup=Number.isInteger(current.DefaultInstanceWarmup)&&current.DefaultInstanceWarmup>=0?current.DefaultInstanceWarmup:180;
-   const preferences={MinHealthyPercentage:100,MaxHealthyPercentage:110,InstanceWarmup:warmup,SkipMatching:true,AutoRollback:false,ScaleInProtectedInstances:'Wait',StandbyInstances:'Wait'};
+   const request=instanceRefreshRequest(current,state.newAsgConfiguration);
+   state.refreshMode=request.mode;state.refreshStartOutcome='submitting';state.phase='starting-refresh';await writeState(config,state);
    try{
-    const started=await aws('autoscaling','start-instance-refresh',['--auto-scaling-group-name',config.asg,'--desired-configuration',JSON.stringify(state.newAsgConfiguration),'--preferences',JSON.stringify(preferences)]);
+    const started=await aws('autoscaling','start-instance-refresh',['--auto-scaling-group-name',config.asg,...request.configurationArguments,'--preferences',JSON.stringify(request.preferences)]);
     if(!started.InstanceRefreshId)throw Error('AWS did not return an instance refresh ID.');
-    state.instanceRefreshId=printable(started.InstanceRefreshId,'instance refresh ID');
+    state.instanceRefreshId=printable(started.InstanceRefreshId,'instance refresh ID');state.refreshStartOutcome='accepted';
    }catch(error){
-    if(error instanceof ZeroDesiredCapacityError||!refreshStartSubmitted||error instanceof AwsOperationError&&['AccessDenied','AccessDeniedException','UnauthorizedOperation'].includes(error.code))throw error;
-    // StartInstanceRefresh has no client token. Discover a possibly accepted
-    // operation instead of blindly issuing a second start after a timeout.
-    active=(await refreshesFor(aws,config)).filter(refresh=>activeStatuses.has(refresh.Status)&&sameConfiguration(refresh.DesiredConfiguration,state.newAsgConfiguration,config));
-    if(active.length!==1)throw error;state.instanceRefreshId=active[0].InstanceRefreshId;
+    const rejected=error instanceof AwsOperationError&&['AccessDenied','AccessDeniedException','UnauthorizedOperation','ValidationError','InstanceRefreshInProgress'].includes(error.code);
+    if(error instanceof AwsOperationError&&error.code==='InstanceRefreshInProgress')state.refreshConflict=true;
+    state.refreshStartOutcome=!refreshStartSubmitted?'not-submitted':rejected?'rejected':'uncertain';
+    // Start has no client token and attribute-based refreshes have no desired
+    // configuration. A matching history entry cannot establish ownership.
+    throw error;
    }
-  }else{state.instanceRefreshId=active[0].InstanceRefreshId;}
+   await writeState(config,state);
+  }
   state.phase='refreshing';await writeState(config,state);
   await monitorRefresh({aws,config,refreshId:state.instanceRefreshId,version,configuration:state.newAsgConfiguration,sleep,now,fetcher});
   state.phase='successful';await writeState(config,state);return state;
@@ -397,7 +436,9 @@ async function runDeployment({directory,commit,env=process.env,aws=awsJson,sleep
    state.recovery=recoveryError instanceof ZeroDesiredCapacityError?'Recovery stopped at zero desired capacity; manual review is required before any further writes':'Automatic pointer recovery could not be verified; manual recovery is required';state.rollbackRequired=true;
    if(recoveryError instanceof ZeroDesiredCapacityError)state.blockedByZeroCapacity=true;
   }
-  await writeState(config,state);throw error;
+  error.deploymentRecovery={phase:state.phase,rollbackRequired:state.rollbackRequired,pointerRestored:state.pointerRestored===true,refreshStartOutcome:state.refreshStartOutcome,refreshConflict:state.refreshConflict,instanceRefreshId:state.instanceRefreshId,previousLaunchTemplateVersion:state.previousLaunchTemplateVersion,newLaunchTemplateVersion:state.newLaunchTemplateVersion,recovery:state.recovery};
+  try{await writeState(config,state);}catch{error.deploymentRecovery.receiptWriteFailed=true;error.deploymentRecovery.recovery='Final receipt could not be saved; use the original receipt and inspect AWS state before any further action.';}
+  throw error;
  }
 }
 
@@ -423,4 +464,4 @@ async function main(){
  console.log('BloodLink deployment:',state.phase,'Launch Template version:',state.newLaunchTemplateVersion);
  if(process.env.GITHUB_STEP_SUMMARY)await fs.appendFile(process.env.GITHUB_STEP_SUMMARY,'### BloodLink deployment\n\n- Commit: `'+commit+'`\n- Launch Template version: `'+state.newLaunchTemplateVersion+'`\n- Archive VersionId: `'+state.artifactVersionId+'`\n- Archive SHA-256: `'+state.artifactSha256+'`\n- Result: '+state.phase+'\n');
 }
-if(process.argv[1]&&pathToFileURL(path.resolve(process.argv[1])).href===import.meta.url)try{await main();}catch(error){console.error('BloodLink deployment: '+error.message);process.exitCode=1;}
+if(process.argv[1]&&pathToFileURL(path.resolve(process.argv[1])).href===import.meta.url)try{await main();}catch(error){console.error('BloodLink deployment: '+error.message);if(error.deploymentRecovery)console.error('Deployment recovery: '+JSON.stringify(error.deploymentRecovery));process.exitCode=1;}

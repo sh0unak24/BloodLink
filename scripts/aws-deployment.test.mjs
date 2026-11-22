@@ -7,11 +7,27 @@ import {createHash} from 'node:crypto';
 import {
  PRODUCTION,inspectUserData,patchUserData,launchTemplateOverrides,assertPreservedTemplate,
  deploymentConfiguration,assertDeploymentEvent,validateRelease,assertHealthyFleet,
- monitorRefresh,AwsOperationError,uploadImmutableRelease,asgTemplateConfiguration,
+ monitorRefresh,AwsOperationError,uploadImmutableRelease,asgTemplateConfiguration,instanceRefreshRequest,
 } from './deploy-aws.mjs';
 
 // All AWS, clock and HTTP operations in this file are injected fixtures.
 // These tests do not contact AWS, the deployed website, Neon or Resend.
+test('attribute-based refreshes omit both unsupported fields and leave complete configuration unchanged',()=>{
+ const configuration={MixedInstancesPolicy:{LaunchTemplate:{LaunchTemplateSpecification:{LaunchTemplateId:PRODUCTION.launchTemplateId,Version:'6'},Overrides:[{InstanceType:'m7i.large'},{InstanceRequirements:{VCpuCount:{Min:1,Max:3},MemoryMiB:{Min:8192,Max:20480}}}]},InstancesDistribution:{OnDemandBaseCapacity:0,OnDemandPercentageAboveBaseCapacity:100,SpotAllocationStrategy:'price-capacity-optimized'}}};
+ const before=structuredClone(configuration),request=instanceRefreshRequest({},configuration);
+ assert.equal(request.mode,'group-configuration');assert.deepEqual(request.configurationArguments,[]);assert.equal(Object.hasOwn(request.preferences,'SkipMatching'),false);assert.equal(request.preferences.InstanceWarmup,180);
+ assert.equal(request.preferences.MinHealthyPercentage,100);assert.equal(request.preferences.MaxHealthyPercentage,110);assert.equal(request.preferences.AutoRollback,false);assert.deepEqual(configuration,before);
+ assert.equal(instanceRefreshRequest({DefaultInstanceWarmup:0},configuration).preferences.InstanceWarmup,0);
+ assert.equal(instanceRefreshRequest({DefaultInstanceWarmup:300},configuration).preferences.InstanceWarmup,300);
+});
+
+test('simple and explicit-instance mixed refreshes retain desired configuration and skip matching',()=>{
+ for(const configuration of [{LaunchTemplate:{LaunchTemplateId:PRODUCTION.launchTemplateId,Version:'6'}},{MixedInstancesPolicy:{LaunchTemplate:{LaunchTemplateSpecification:{LaunchTemplateId:PRODUCTION.launchTemplateId,Version:'6'},Overrides:[{InstanceType:'m7i.large'}]}}}]){
+  const request=instanceRefreshRequest({DefaultInstanceWarmup:240},configuration);
+  assert.equal(request.mode,'desired-configuration');assert.equal(request.preferences.SkipMatching,true);assert.equal(request.preferences.InstanceWarmup,240);assert.equal(request.configurationArguments[0],'--desired-configuration');assert.deepEqual(JSON.parse(request.configurationArguments[1]),configuration);
+ }
+});
+
 const commit='a'.repeat(40),oldDigest='b'.repeat(64),nextDigest='c'.repeat(64);
 const targetGroupArn='arn:aws:elasticloadbalancing:ap-southeast-2:753974371855:targetgroup/bloodlink-target-group/1234567890abcdef';
 const config=deploymentConfiguration({AWS_TARGET_GROUP_ARN:targetGroupArn});

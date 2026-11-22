@@ -28,7 +28,7 @@ async function infrastructure(options={}){
  let group={AutoScalingGroupName:PRODUCTION.asg,AutoScalingGroupARN:'arn:aws:autoscaling:ap-southeast-2:753974371855:autoScalingGroup:fixture:autoScalingGroupName/'+PRODUCTION.asg,LaunchTemplate:reference(3),TargetGroupARNs:[targetGroupArn],HealthCheckType:'ELB',DesiredCapacity:1,MinSize:1,MaxSize:3,Instances:[{InstanceId:'i-123',HealthStatus:'Healthy',LifecycleState:'InService',LaunchTemplate:reference(3)}]},template={LaunchTemplateId:PRODUCTION.launchTemplateId,VersionNumber:3,LaunchTemplateData:sourceData},active,refreshReads=0;
  if(options.mixed){
   group.LaunchTemplate=null;
-  group.MixedInstancesPolicy={LaunchTemplate:{LaunchTemplateSpecification:{...reference(3),LaunchTemplateName:'existing-template'},Overrides:[{InstanceRequirements:{VCpuCount:{Min:1,Max:3},MemoryMiB:{Min:8192,Max:20480}}}]},InstancesDistribution:{OnDemandBaseCapacity:0,OnDemandPercentageAboveBaseCapacity:40,SpotAllocationStrategy:'price-capacity-optimized'}};
+  group.MixedInstancesPolicy={LaunchTemplate:{LaunchTemplateSpecification:{...reference(3),LaunchTemplateName:'existing-template'},Overrides:options.explicitTypes?[{InstanceType:'t3.large'}]:[{InstanceRequirements:{VCpuCount:{Min:1,Max:3},MemoryMiB:{Min:8192,Max:20480}}}]},InstancesDistribution:{OnDemandBaseCapacity:0,OnDemandPercentageAboveBaseCapacity:40,SpotAllocationStrategy:'price-capacity-optimized'}};
  }
  const api={calls,objects,sourceData,get group(){return group;},get template(){return template;},get active(){return active;},set active(value){active=value;}};
  api.aws=async(service,operation,args=[])=>{
@@ -65,8 +65,8 @@ async function infrastructure(options={}){
    if(operation==='describe-auto-scaling-groups')return {AutoScalingGroups:[structuredClone(group)]};
    if(operation==='describe-instance-refreshes'){
     if(!active)return {InstanceRefreshes:[]};
-    if(args.includes('--instance-refresh-ids')){
-     refreshReads++;active.Status=options.refreshFailed?'Failed':refreshReads===1?'InProgress':'Successful';
+    if(args.includes('--instance-refresh-ids')&&!['Cancelled','Failed','Successful'].includes(active.Status)){
+     refreshReads++;active.Status=options.refreshFailed?'Failed':options.refreshStuck||refreshReads===1?'InProgress':'Successful';
      if(options.driftDuringRefresh)group.MixedInstancesPolicy.InstancesDistribution.OnDemandPercentageAboveBaseCapacity=80;
      if(active.Status==='Successful')group.Instances=group.Instances.map(instance=>({...instance,LaunchTemplate:reference(4)}));
     }
@@ -80,15 +80,27 @@ async function infrastructure(options={}){
    }
    if(operation==='start-instance-refresh'){
     if(options.startDenied)throw new AwsOperationError(service,operation,'AccessDenied');
-    const desired=JSON.parse(value(args,'--desired-configuration')),preferences=JSON.parse(value(args,'--preferences'));
-    if(options.mixed){assert.deepEqual(Object.keys(desired),['MixedInstancesPolicy']);assert.deepEqual(desired.MixedInstancesPolicy,group.MixedInstancesPolicy);assert.equal(desired.MixedInstancesPolicy.LaunchTemplate.LaunchTemplateSpecification.Version,'4');}
-    else assert.deepEqual(desired.LaunchTemplate,reference(4));
-    assert.equal(preferences.AutoRollback,false);assert.equal(preferences.MinHealthyPercentage,100);assert.equal(preferences.SkipMatching,true);
-    active={InstanceRefreshId:'owned-refresh',Status:'Pending',DesiredConfiguration:desired};
+    const preferences=JSON.parse(value(args,'--preferences')),attributeBased=options.mixed&&!options.explicitTypes;
+    let desired;
+    if(attributeBased){assert.equal(args.includes('--desired-configuration'),false,'AWS rejects DesiredConfiguration for InstanceRequirements');assert.equal(Object.hasOwn(preferences,'SkipMatching'),false,'AWS rejects even an explicit false SkipMatching for InstanceRequirements');}
+    else{
+     desired=JSON.parse(value(args,'--desired-configuration'));
+     if(options.mixed){assert.deepEqual(Object.keys(desired),['MixedInstancesPolicy']);assert.deepEqual(desired.MixedInstancesPolicy,group.MixedInstancesPolicy);assert.equal(desired.MixedInstancesPolicy.LaunchTemplate.LaunchTemplateSpecification.Version,'4');}
+     else assert.deepEqual(desired.LaunchTemplate,reference(4));
+     assert.equal(preferences.SkipMatching,true);
+    }
+    assert.equal(preferences.AutoRollback,false);assert.equal(preferences.MinHealthyPercentage,100);
+    active={InstanceRefreshId:'owned-refresh',Status:'Pending',...(desired?{DesiredConfiguration:desired}:{})};
+    if(options.missingStartId)return {};
+    if(options.ambiguousStartEmpty){active=undefined;throw new AwsOperationError(service,operation,'RequestTimeout');}
     if(options.ambiguousStart)throw new AwsOperationError(service,operation,'RequestTimeout');
     return {InstanceRefreshId:active.InstanceRefreshId};
    }
-   if(operation==='cancel-instance-refresh'){active.Status='Cancelled';return {InstanceRefreshId:active.InstanceRefreshId};}
+   if(operation==='cancel-instance-refresh'){
+    assert.equal(args.includes('--no-wait-for-transitioning-instances'),false);
+    if(options.cancelDenied)throw new AwsOperationError(service,operation,'AccessDenied');
+    active.Status=options.cancelPending?'Cancelling':'Cancelled';return {InstanceRefreshId:options.cancelWrongId?'unowned-refresh':active.InstanceRefreshId};
+   }
   }
   if(service==='elbv2'){
    if(operation==='describe-target-groups')return {TargetGroups:[{TargetGroupArn:targetGroupArn,TargetType:'instance',HealthCheckPath:'/health',Matcher:{HttpCode:'200'}}]};
@@ -168,10 +180,20 @@ test('mixed deployments preserve instance requirements and distribution across u
  const state=await deploy({...args,aws:api.aws,sleep:noDelay,fetcher:healthy});
  assert.equal(state.phase,'successful');assert.equal(state.configurationKind,'mixed');assert.equal(api.group.LaunchTemplate,null);
  assert.deepEqual(api.group.MixedInstancesPolicy,expected);assert.deepEqual(state.previousAsgConfiguration,{MixedInstancesPolicy:previous});assert.deepEqual(state.newAsgConfiguration,{MixedInstancesPolicy:expected});
- assert.deepEqual(api.active.DesiredConfiguration,{MixedInstancesPolicy:expected});assert.equal(api.group.DesiredCapacity,1);
+ assert.equal(Object.hasOwn(api.active,'DesiredConfiguration'),false);assert.equal(api.group.DesiredCapacity,1);
+ assert.equal(state.refreshMode,'group-configuration');assert.equal(state.refreshStartOutcome,'accepted');
+ const refresh=api.calls.find(call=>call.operation==='start-instance-refresh');assert.equal(refresh.args.includes('--desired-configuration'),false);assert.equal(Object.hasOwn(JSON.parse(value(refresh.args,'--preferences')),'SkipMatching'),false);
  const changes=api.calls.filter(call=>call.operation==='update-auto-scaling-group');assert.equal(changes.length,1);assert.ok(changes.every(call=>call.args.includes('--mixed-instances-policy')&&!call.args.includes('--launch-template')));
  const receipt=JSON.parse(await fs.readFile(args.stateFile,'utf8'));assert.deepEqual(receipt.previousAsgConfiguration.MixedInstancesPolicy.LaunchTemplate.Overrides,original.LaunchTemplate.Overrides);assert.deepEqual(receipt.newAsgConfiguration.MixedInstancesPolicy.InstancesDistribution,original.InstancesDistribution);
  api.calls.length=0;const again=await deploy({...args,aws:api.aws,sleep:noDelay,fetcher:healthy});assert.equal(again.phase,'already-deployed');assert.equal(mutations(api).filter(call=>call.operation!=='put-object').length,0);
+}));
+
+test('mixed groups with explicit instance types retain the supported desired-configuration refresh strategy',()=>fixture(async args=>{
+ const api=await infrastructure({mixed:true,explicitTypes:true}),previous=structuredClone(api.group.MixedInstancesPolicy);
+ const state=await deploy({...args,aws:api.aws,sleep:noDelay,fetcher:healthy});
+ assert.equal(state.phase,'successful');assert.equal(state.refreshMode,'desired-configuration');assert.equal(state.refreshStartOutcome,'accepted');
+ assert.deepEqual(api.group.MixedInstancesPolicy.LaunchTemplate.Overrides,previous.LaunchTemplate.Overrides);assert.deepEqual(api.group.MixedInstancesPolicy.InstancesDistribution,previous.InstancesDistribution);
+ assert.deepEqual(api.active.DesiredConfiguration,{MixedInstancesPolicy:api.group.MixedInstancesPolicy});
 }));
 
 test('mixed deployment failure restores the entire previous mixed policy without selecting a top-level template',()=>fixture(async args=>{
@@ -231,15 +253,16 @@ test('zero capacity observed at later deployment phases stops every subsequent w
 
 test('the final write barrier preserves external mixed-policy changes during forward update and restoration',()=>fixture(async args=>{
  for(const recovery of [false,true]){
-  const api=await infrastructure({mixed:true,startDenied:recovery}),raw=api.aws;let drifted=false;
+  const api=await infrastructure({mixed:true,startDenied:recovery}),raw=api.aws;let drifted=false,eligibleChecks=0;
   const aws=async(service,operation,parameters=[])=>{
    // The explicit source/recovery comparison has passed; inject drift into
    // the immediately following read barrier, before its prospective update.
    const recent=api.calls.slice(-1)[0];
-   if(!drifted&&operation==='describe-auto-scaling-groups'&&recent?.operation==='describe-auto-scaling-groups'
+   if(!drifted&&operation==='describe-auto-scaling-groups'&&recent?.operation==='describe-instance-refreshes'
       &&api.calls.some(call=>call.operation==='create-launch-template-version')
       &&(!recovery||api.calls.some(call=>call.operation==='start-instance-refresh'))){
-    api.group.MixedInstancesPolicy.InstancesDistribution.OnDemandPercentageAboveBaseCapacity=75;drifted=true;
+    eligibleChecks++;
+    if(!recovery||eligibleChecks===2){api.group.MixedInstancesPolicy.InstancesDistribution.OnDemandPercentageAboveBaseCapacity=75;drifted=true;}
    }
    return raw(service,operation,parameters);
   };
@@ -337,14 +360,15 @@ test('a failed ASG update that leaves the original policy intact is verified wit
  assert.equal(api.calls.filter(call=>call.operation==='start-instance-refresh').length,0);
 }));
 
-test('a resumed refresh failure cancels the owned refresh without guessing an original configuration',()=>fixture(async args=>{
- const api=await infrastructure({mixed:true});await deploy({...args,aws:api.aws,sleep:noDelay,fetcher:healthy});api.calls.length=0;
- api.active={InstanceRefreshId:'resumed-refresh',Status:'Pending',DesiredConfiguration:{MixedInstancesPolicy:structuredClone(api.group.MixedInstancesPolicy)}};
- const raw=api.aws;let failed=false;
- const aws=async(service,operation,parameters=[])=>{if(operation==='describe-instance-refreshes'&&parameters.includes('--instance-refresh-ids')&&!failed){failed=true;throw new AwsOperationError(service,operation,'AccessDenied');}return raw(service,operation,parameters);};
- await assert.rejects(()=>deploy({...args,aws,sleep:noDelay,fetcher:healthy}),/AccessDenied/);
- assert.equal(api.active.Status,'Cancelled');assert.equal(api.calls.filter(call=>call.operation==='cancel-instance-refresh').length,1);assert.equal(api.calls.filter(call=>call.operation==='update-auto-scaling-group').length,0);
- const state=JSON.parse(await fs.readFile(args.stateFile,'utf8'));assert.equal(state.pointerRestored,undefined);assert.equal(state.rollbackRequired,true);assert.match(state.recovery,/original deployment receipt/);
+test('a pre-existing refresh cannot be adopted or cancelled even when its release and complete configuration match',()=>fixture(async args=>{
+ for(const mixed of [false,true])for(const desiredConfiguration of [false,true]){
+  const api=await infrastructure({mixed});await deploy({...args,aws:api.aws,sleep:noDelay,fetcher:healthy});api.calls.length=0;
+  const configuration=mixed?{MixedInstancesPolicy:structuredClone(api.group.MixedInstancesPolicy)}:{LaunchTemplate:structuredClone(api.group.LaunchTemplate)};
+  api.active={InstanceRefreshId:'external-matching-refresh',Status:'Pending',...(desiredConfiguration?{DesiredConfiguration:configuration}:{})};
+  await assert.rejects(()=>deploy({...args,aws:api.aws,sleep:noDelay,fetcher:healthy}),/active|refresh/i);
+  assert.equal(api.active.Status,'Pending');assert.equal(mutations(api).length,0);
+  const state=JSON.parse(await fs.readFile(args.stateFile,'utf8'));assert.equal(state.instanceRefreshId,undefined);assert.equal(state.pointerRestored,undefined);
+ }
 }));
 
 test('wrong accounts, disabled versioning and unrelated active refreshes stop before publishing or changing anything',()=>fixture(async args=>{
@@ -382,9 +406,97 @@ test('failed refreshes are detected and restore only the old launch pointer, wit
  assert.equal(api.calls.filter(call=>call.operation==='start-instance-refresh').length,1);
 }));
 
-test('ambiguous refresh-start responses are recovered by discovery rather than issuing a duplicate start',()=>fixture(async args=>{
- const api=await infrastructure({ambiguousStart:true});const state=await deploy({...args,aws:api.aws,sleep:noDelay,fetcher:healthy});
- assert.equal(state.phase,'successful');assert.equal(state.instanceRefreshId,'owned-refresh');assert.equal(api.calls.filter(call=>call.operation==='start-instance-refresh').length,1);
+test('uncertain refresh starts never retry, adopt, cancel or restore pointers, even when refresh history appears empty',()=>fixture(async args=>{
+ for(const mixed of [false,true])for(const uncertainty of [{ambiguousStart:true},{ambiguousStartEmpty:true},{missingStartId:true}]){
+  const api=await infrastructure({mixed,...uncertainty});
+  await assert.rejects(()=>deploy({...args,aws:api.aws,sleep:noDelay,fetcher:healthy}));
+  const state=JSON.parse(await fs.readFile(args.stateFile,'utf8'));
+  assert.equal(state.phase,'failed');assert.equal(state.refreshStartOutcome,'uncertain');assert.equal(state.instanceRefreshId,undefined);assert.equal(state.pointerRestored,undefined);assert.equal(state.rollbackRequired,true);
+  assert.equal(api.calls.filter(call=>call.operation==='start-instance-refresh').length,1);assert.equal(api.calls.filter(call=>call.operation==='cancel-instance-refresh').length,0);assert.equal(api.calls.filter(call=>call.operation==='update-auto-scaling-group').length,1);
+  const reference=api.group.LaunchTemplate||api.group.MixedInstancesPolicy.LaunchTemplate.LaunchTemplateSpecification;assert.equal(reference.Version,'4');assert.match(state.recovery,/uncertain|manual|operator/i);
+ }
+}));
+
+test('the private receipt records refresh submission before the non-idempotent start call and acknowledgement afterward',()=>fixture(async args=>{
+ for(const mixed of [false,true]){
+  const api=await infrastructure({mixed}),raw=api.aws;let submitting=false;
+  const aws=async(service,operation,parameters=[])=>{
+   if(operation==='start-instance-refresh'){
+    const state=JSON.parse(await fs.readFile(args.stateFile,'utf8'));submitting=true;
+    assert.equal(state.refreshStartOutcome,'submitting');assert.equal(state.instanceRefreshId,undefined);
+    assert.equal(state.refreshMode,mixed?'group-configuration':'desired-configuration');assert.equal(state.newLaunchTemplateVersion,'4');
+   }
+   return raw(service,operation,parameters);
+  };
+  const state=await deploy({...args,aws,sleep:noDelay,fetcher:healthy});assert.equal(submitting,true);assert.equal(state.refreshStartOutcome,'accepted');assert.equal(state.instanceRefreshId,'owned-refresh');
+ }
+}));
+
+test('an unowned attribute-based refresh appearing after the ASG update prevents start and pointer restoration',()=>fixture(async args=>{
+ const api=await infrastructure({mixed:true}),raw=api.aws;
+ const aws=async(service,operation,parameters=[])=>{
+  const response=await raw(service,operation,parameters);
+  if(operation==='update-auto-scaling-group')api.active={InstanceRefreshId:'external-refresh-without-desired-configuration',Status:'Pending'};
+  return response;
+ };
+ await assert.rejects(()=>deploy({...args,aws,sleep:noDelay,fetcher:healthy}),/active|refresh/i);
+ const state=JSON.parse(await fs.readFile(args.stateFile,'utf8'));assert.equal(state.phase,'failed');assert.equal(state.rollbackRequired,true);assert.equal(state.instanceRefreshId,undefined);assert.equal(state.pointerRestored,undefined);
+ assert.equal(api.calls.filter(call=>call.operation==='update-auto-scaling-group').length,1);assert.equal(api.calls.filter(call=>call.operation==='start-instance-refresh').length,0);assert.equal(api.calls.filter(call=>call.operation==='cancel-instance-refresh').length,0);assert.equal(api.active.Status,'Pending');
+}));
+
+test('an acknowledged attribute-based refresh timeout cancels only its own ID and restores the full policy with a partial-fleet warning',()=>fixture(async args=>{
+ const api=await infrastructure({mixed:true,refreshStuck:true}),previous=structuredClone(api.group.MixedInstancesPolicy);delete previous.LaunchTemplate.LaunchTemplateSpecification.LaunchTemplateName;
+ let clock=0;await assert.rejects(()=>deploy({...args,aws:api.aws,now:()=>clock,sleep:async()=>{clock+=60*60_000;},fetcher:healthy}),/Timed out/);
+ const state=JSON.parse(await fs.readFile(args.stateFile,'utf8'));
+ assert.equal(state.refreshStartOutcome,'accepted');assert.equal(state.instanceRefreshId,'owned-refresh');assert.equal(state.pointerRestored,true);assert.equal(state.rollbackRequired,true);assert.match(state.recovery,/review the fleet|rollback refresh/i);
+ assert.equal(api.active.Status,'Cancelled');assert.deepEqual(api.group.MixedInstancesPolicy,previous);assert.equal(api.group.LaunchTemplate,null);assert.equal(api.group.DesiredCapacity,1);
+ assert.equal(api.calls.filter(call=>call.operation==='cancel-instance-refresh').length,1);assert.equal(api.calls.filter(call=>call.operation==='update-auto-scaling-group').length,2);
+}));
+
+test('denied, mismatched or incomplete cancellation never claims pointer restoration after an owned refresh timeout',()=>fixture(async args=>{
+ for(const cancellation of [{cancelDenied:true},{cancelWrongId:true},{cancelPending:true}]){
+  const api=await infrastructure({mixed:true,refreshStuck:true,...cancellation});let clock=0;
+  await assert.rejects(()=>deploy({...args,aws:api.aws,now:()=>clock,sleep:async()=>{clock+=60*60_000;},fetcher:healthy}),/Timed out/);
+  const state=JSON.parse(await fs.readFile(args.stateFile,'utf8'));
+  assert.equal(state.phase,'failed');assert.equal(state.instanceRefreshId,'owned-refresh');assert.equal(state.pointerRestored,undefined);assert.equal(state.rollbackRequired,true);assert.match(state.recovery,/manual recovery|operator|pending/i);
+  assert.equal(api.calls.filter(call=>call.operation==='cancel-instance-refresh').length,1);assert.equal(api.calls.filter(call=>call.operation==='update-auto-scaling-group').length,1);assert.equal(api.group.MixedInstancesPolicy.LaunchTemplate.LaunchTemplateSpecification.Version,'4');
+ }
+}));
+
+test('an external refresh replacing the acknowledged operation is never cancelled by failure cleanup',()=>fixture(async args=>{
+ const api=await infrastructure({mixed:true}),raw=api.aws;let replaced=false;
+ const aws=async(service,operation,parameters=[])=>{
+  const response=await raw(service,operation,parameters);
+  if(!replaced&&operation==='describe-instance-refreshes'&&parameters.includes('--instance-refresh-ids')){
+   replaced=true;api.active={InstanceRefreshId:'external-operation',Status:'InProgress'};throw new AwsOperationError(service,operation,'AccessDenied');
+  }
+  return response;
+ };
+ await assert.rejects(()=>deploy({...args,aws,sleep:noDelay,fetcher:healthy}),/AccessDenied/);
+ const state=JSON.parse(await fs.readFile(args.stateFile,'utf8'));assert.equal(state.instanceRefreshId,'owned-refresh');assert.equal(state.rollbackRequired,true);assert.equal(state.pointerRestored,undefined);
+ assert.equal(api.active.InstanceRefreshId,'external-operation');assert.equal(api.active.Status,'InProgress');assert.equal(api.calls.filter(call=>call.operation==='cancel-instance-refresh').length,0);assert.equal(api.calls.filter(call=>call.operation==='update-auto-scaling-group').length,1);
+}));
+
+test('failed atomic receipt replacement after an acknowledged start preserves the last valid receipt and exposes recovery evidence',()=>fixture(async args=>{
+ const api=await infrastructure({mixed:true}),previous=structuredClone(api.group.MixedInstancesPolicy);delete previous.LaunchTemplate.LaunchTemplateSpecification.LaunchTemplateName;
+ const rename=fs.rename;let rejectedRenames=0,failure;
+ fs.rename=async(source,destination)=>{
+  if(destination===args.stateFile){
+   const candidate=JSON.parse(await fs.readFile(source,'utf8'));
+   if(candidate.refreshStartOutcome==='accepted'){
+    rejectedRenames++;throw Object.assign(Error('Offline fixture receipt rename failure'),{code:'EIO'});
+   }
+  }
+  return rename(source,destination);
+ };
+ try{await assert.rejects(()=>deploy({...args,aws:api.aws,sleep:noDelay,fetcher:healthy}),error=>{failure=error;return error.code==='EIO';});}
+ finally{fs.rename=rename;}
+ assert.equal(rejectedRenames,2,'Both acknowledgement persistence and final failure receipt persistence are exercised');
+ const stored=JSON.parse(await fs.readFile(args.stateFile,'utf8'));
+ assert.equal(stored.refreshStartOutcome,'submitting');assert.equal(stored.instanceRefreshId,undefined);assert.equal(stored.phase,'starting-refresh');assert.equal(stored.newLaunchTemplateVersion,'4');
+ assert.equal(failure.deploymentRecovery.receiptWriteFailed,true);assert.equal(failure.deploymentRecovery.instanceRefreshId,'owned-refresh');assert.equal(failure.deploymentRecovery.refreshStartOutcome,'accepted');assert.equal(failure.deploymentRecovery.rollbackRequired,true);assert.equal(failure.deploymentRecovery.pointerRestored,true);assert.match(failure.deploymentRecovery.recovery,/receipt|inspect AWS state/i);
+ assert.equal(api.calls.filter(call=>call.operation==='start-instance-refresh').length,1);assert.equal(api.calls.filter(call=>call.operation==='cancel-instance-refresh').length,1);assert.equal(api.active.Status,'Cancelled');assert.deepEqual(api.group.MixedInstancesPolicy,previous);assert.equal(api.group.DesiredCapacity,1);
+ assert.equal((await fs.readdir(args.directory)).some(name=>name.startsWith('state.json.')&&name.endsWith('.tmp')),false,'Failed atomic-write temporary files are removed');
 }));
 
 test('the AWS CLI adapter suppresses private error output and disables automatic retries for refresh starts',()=>fixture(async args=>{

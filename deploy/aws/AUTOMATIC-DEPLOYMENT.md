@@ -52,7 +52,9 @@ Protect `production-readiness` with reviewed pull requests and required CI check
 4. **Validate and publish the release.** The archive's SHA-256 must match its checksum and metadata, including the commit, operating system, CPU and Node major. All three files use immutable keys under `releases/<commit>/`. Conditional writes never replace an existing key. An existing key is reusable only when its exact stored bytes match the validated local file; changed bytes for the same commit are a failure. Publication captures the archive's actual S3 VersionId and SHA-256.
 5. **Patch only artifact references.** The helper reads and decodes the ASG's actual User Data. The supported bootstrap has exactly one simple assignment for each of `ARTIFACT_KEY`, `ARTIFACT_VERSION_ID` and `ARTIFACT_SHA256`. Only those values change. The actual `ARTIFACT_BUCKET`, `AWS_REGION`, secret identifiers, systemd configuration and all other User Data bytes are preserved. Unsupported MIME/cloud-config layouts, duplicates or dynamic assignments are rejected for review.
 6. **Create and verify a template version.** The source is the ASG's already pinned current numeric version, not an unrelated default. The helper creates a new version using that source and patches User Data, preserving block-device mappings explicitly when necessary. It then verifies that the returned template data differs only in User Data before touching the ASG. A mismatching newly created version is left unused for operator inspection; no default template version is changed. AWS documents source-version inheritance and its snapshot caveat in [CreateLaunchTemplateVersion](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateLaunchTemplateVersion.html).
-7. **Roll out only this ASG.** The helper rechecks for configuration drift, updates only `blood-link-asg` to the explicit numbered version, starts an instance refresh and monitors its status. A simple ASG uses `--launch-template`; a mixed ASG uses `--mixed-instances-policy` with its preserved complete policy. Refresh desired configuration uses the same respective container. Mixed overrides, `InstanceRequirements` and instance-distribution settings are retained; the group is never converted to a simple template configuration. Refresh preferences keep 100% minimum healthy capacity, allow up to 110% capacity, skip matching instances and use a configured nonnegative ASG default warm-up or a 180-second fallback. Existing protected/standby instances require operator review before deployment. It checks that the resulting ASG instances use the intended version, their configured target group is healthy and the public health URL returns the expected BloodLink response before reporting success. It does not change desired capacity, subnets, AMIs, security groups, scaling policies, target-group configuration or the Launch Template default.
+7. **Roll out only this ASG.** The helper rechecks for configuration drift, updates only `blood-link-asg` to the explicit numbered version, starts an instance refresh and monitors its status. A simple ASG uses `--launch-template`; a mixed ASG uses `--mixed-instances-policy` with its preserved complete policy. Mixed overrides, `InstanceRequirements` and instance-distribution settings are retained; the group is never converted to a simple template configuration. Attribute-based groups start against the ASG policy already installed by the helper, omitting both `DesiredConfiguration` and `SkipMatching`. Other supported groups supply the respective desired-configuration container and enable skip matching. Refresh preferences keep 100% minimum healthy capacity, allow up to 110% capacity and use a configured nonnegative ASG default warm-up or a 180-second fallback. Existing protected/standby instances and pre-existing active refreshes block a deployment before publication. It checks that the resulting ASG instances use the intended version, their configured target group is healthy and the public health URL returns the expected BloodLink response before reporting success. It does not change desired capacity, subnets, AMIs, security groups, scaling policies, target-group configuration or the Launch Template default.
+
+AWS rejects `SkipMatching` and `DesiredConfiguration` when a mixed policy uses `InstanceRequirements`. Omitting both preserves attribute-based selection and deliberately refreshes the group against its selected numeric template version. The helper records whether it uses `group-configuration` or `desired-configuration` mode. It owns only the exact refresh ID returned by its own start request; it never resumes or adopts a pre-existing refresh by comparing desired configuration or history. See [AWS instance-refresh limitations](https://docs.aws.amazon.com/autoscaling/ec2/userguide/instance-refresh-overview.html).
 
 Mixed overrides that omit `LaunchTemplateSpecification` continue inheriting the base template. An explicit override template is supported only when it names the same approved template ID and the same numeric base version; that override's version is advanced with the base. Different templates, different versions, aliases or name-only override references require review and are refused, so a new artifact cannot silently leave an override using old User Data. Conflicting modern and legacy distribution representations are also refused rather than normalizing them in a way that could remove a setting. Existing attribute-based instance requirements remain unchanged; operators still need to review compatible instance offerings, availability and pricing before a production rollout.
 
@@ -152,7 +154,7 @@ The shared `ArnEquals` condition remains appropriate. No statement split, remova
 
 The actual `CreateLaunchTemplateVersion` request supplies the pinned source version and overrides only `UserData` and inherited `BlockDeviceMappings`. It does not create a Launch Template or tag the template/version. Inherited `LaunchTemplateData.TagSpecifications` describe tags on future launched resources; they do not make this request a template-tagging operation. Existing `ec2:CreateLaunchTemplateVersion` and profile-role `iam:PassRole` permissions cover the identified version-creation dependencies. No `ec2:CreateLaunchTemplate`, `ec2:ModifyLaunchTemplate`, `ec2:DescribeImages` or template-tagging grant is justified by this request. See [the version-creation API](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateLaunchTemplateVersion.html).
 
-The ASG update sends only the group name and its existing configuration kind: either the explicit simple template reference or the complete Mixed Instances Policy with only supported template-version references advanced. Refresh desired configuration contains that same configuration. No request changes `ServiceLinkedRoleARN`, ASG tags or IAM roles. Consequently, no `iam:CreateServiceLinkedRole`, permission to pass an ASG service-linked role, `autoscaling:CreateOrUpdateTags` or IAM role-discovery grant was added. Supporting the mixed request shape adds no new AWS API operation to the inventory above.
+The ASG update sends only the group name and its existing configuration kind: either the explicit simple template reference or the complete Mixed Instances Policy with only supported template-version references advanced. For groups without `InstanceRequirements`, refresh desired configuration contains that same configuration; attribute-based groups omit it and use the already-selected full policy. No request changes `ServiceLinkedRoleARN`, ASG tags or IAM roles. Consequently, no `iam:CreateServiceLinkedRole`, permission to pass an ASG service-linked role, `autoscaling:CreateOrUpdateTags` or IAM role-discovery grant was added. Supporting the mixed request shape adds no new AWS API operation to the inventory above.
 
 **Conditional tagging prerequisite:** caller `ec2:CreateTags` can still be required when Auto Scaling validates a tagged launch from the inherited template. The real version-6 `TagSpecifications` and ASG propagated tags have not been supplied. If launch tags require that grant, review the actual resource types and allow only their account/Region ARNs with `ec2:CreateAction=RunInstances`; optionally constrain verified tag keys/values. This is not permission to tag arbitrary existing resources. The automatic ASG group-name tag alone does not establish a need for an unconditional caller grant. See [EC2 tag-on-create authorization](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/supported-iam-actions-tagging.html). The base policy remains unchanged pending those configuration facts.
 
@@ -181,23 +183,26 @@ This performs read calls against AWS; it was **not** run while implementing thes
 
 ## Failure handling and rollback
 
-The workflow retains a protected deployment-state receipt at `.next/aws-deployment-state.json` as a private Actions artifact when the deployment helper runs. It records `configurationKind` (`simple` or `mixed`), `previousAsgConfiguration`, `newAsgConfiguration`, previous/new template versions, refresh ID, immutable artifact identity and progress (`phase`, `rollbackRequired`, `pointerRestored`, and `blockedByZeroCapacity` when applicable). Each saved ASG configuration is API-shaped: either `{ "LaunchTemplate": ... }` or `{ "MixedInstancesPolicy": ... }`. The complete saved mixed policy is necessary to preserve overrides, requirements and distribution settings during recovery. These records contain deployment configuration, not Launch Template User Data or runtime secrets. Keep the original receipt and workflow summary with the rollout record. Limit artifact access and retention to repository collaborators who need deployment access.
+The shared engine writes a private deployment-state receipt; current manual attempts use the unique receipt paths described in the [manual guide](README.md#verify-and-recover-a-manual-deployment), rather than a GitHub deployment job. Updates are atomic. A receipt records `configurationKind` (`simple` or `mixed`), `previousAsgConfiguration`, `newAsgConfiguration`, previous/new template versions, refresh ID, `refreshMode`, `refreshStartOutcome`, immutable artifact identity and progress (`phase`, `rollbackRequired`, `pointerRestored`, and `blockedByZeroCapacity` when applicable). Each saved ASG configuration is API-shaped: either `{ "LaunchTemplate": ... }` or `{ "MixedInstancesPolicy": ... }`. The complete saved mixed policy is necessary to preserve overrides, requirements and distribution settings during recovery. These records contain deployment configuration, not Launch Template User Data or runtime secrets. Keep the original receipt with the rollout record and limit access to operators who need it.
 
-Before an ASG change, a failure stops without changing its version or instances. Uploaded objects and unused template versions are retained. Refresh monitoring is bounded to 60 minutes, with 15-second status checks; failure cleanup can wait up to five more minutes. For an error after the ASG update, the helper attempts to stop only its own refresh, wait for a terminal state and restore `previousAsgConfiguration` **only if the whole current ASG launch configuration still matches what it installed and capacity remains positive**. A mixed group is restored with its full mixed policy, never a standalone top-level template reference. Restoration is reported only after a follow-up read verifies the saved configuration. If a rejected or unsubmitted update left the previous configuration intact and no refresh started, `previousConfigurationVerified=true` records that readback without a restoration write. `pointerUpdateOutcome` distinguishes that case from an acknowledged or uncertain write: stale old-pointer reads after the latter get bounded convergence checks and cannot clear `rollbackRequired` by themselves. A denied refresh start is never reconciled as an accepted start or used to claim a matching external refresh. It does not overwrite an operator's later override/distribution changes, delete artifacts or assume that restoring launch configuration replaces instances already rolled out. Zero capacity, interrupted runners, missing permissions or failed cleanup can require operator intervention; no automatic-recovery success is promised when it cannot be verified.
+Before an ASG change, a failure stops without changing its version or instances. Uploaded objects and unused template versions are retained. Refresh monitoring is bounded to 60 minutes, with 15-second status checks; failure cleanup can wait up to five more minutes. For an error after the ASG update, the helper attempts to stop only its own known-ID refresh, wait for a terminal state and restore `previousAsgConfiguration` **only if the whole current ASG launch configuration still matches what it installed, capacity remains positive and no foreign refresh is active**. A mixed group is restored with its full mixed policy, never a standalone top-level template reference. Restoration is reported only after a follow-up read verifies the saved configuration. If a rejected or unsubmitted update left the previous configuration intact and no refresh started, `previousConfigurationVerified=true` records that readback without a restoration write. `pointerUpdateOutcome` distinguishes that case from an acknowledged or uncertain write: stale old-pointer reads after the latter get bounded convergence checks and cannot clear `rollbackRequired` by themselves. A denied refresh start is not treated as an accepted start. It does not overwrite an operator's later override/distribution changes, delete artifacts or assume that restoring launch configuration replaces instances already rolled out. Zero capacity, interrupted runners, missing permissions or failed cleanup can require operator intervention; no automatic-recovery success is promised when it cannot be verified.
 
-Native automatic refresh rollback is not used after the explicit ASG update: the refresh's initial template would already be the new version. A partial rollout therefore requires an intentional recovery refresh to the saved old numeric version. A resumed rollout can stop its owned refresh on failure while capacity remains positive, but cannot reconstruct an earlier run's original known-good pointer from the current ASG; use the **original** receipt for that recovery. Use the private state receipt and re-read the current ASG before issuing recovery commands; do not substitute `$Latest` or `$Default`.
+The receipt records `refreshStartOutcome=submitting` before the start call. A returned exact ID establishes an accepted start; a rejected or unsubmitted request is distinguished from an uncertain result. A timed-out request, missing ID or interrupted submission requires manual reconciliation: the helper never retries or adopts a refresh from matching history, and does not cancel or restore the ASG pointer while the start outcome is uncertain, even when no active refresh is visible yet. A rejected `InstanceRefreshInProgress` start records `refreshConflict` and requires the same manual reconciliation, regardless of an empty history read. A timeout while monitoring a known-ID refresh can enter guarded cancellation and recovery. The cancellation API accepts an ASG name rather than an expected refresh ID; prechecks and returned-ID verification reduce risk but cannot eliminate races with external operators. There is no distributed lock across Macs or the AWS Console, so coordinate all changes during rollout and recovery.
+
+Native automatic refresh rollback is not used after the explicit ASG update: the refresh's initial template would already be the new version. A partial rollout therefore requires an intentional recovery refresh to the saved old numeric version. A new deployment does not resume an interrupted refresh and cannot reconstruct its original known-good pointer from the current ASG; use the **original** receipt for recovery. Re-read the current ASG before issuing recovery commands; do not substitute `$Latest` or `$Default`.
 
 Operator recovery procedure, to be reviewed **before running**:
 
-1. Stop further production pushes and check whether a deployment job is still active. Inspect the saved receipt and the current ASG. Identify the previous known-good numbered version and any active refresh. Do not cancel a refresh owned by another operator or rollout.
-2. If this failed rollout's refresh is still active, cancel it, then poll `describe-instance-refreshes` until it is terminal. A cancellation request alone is not confirmation that replacement work has stopped.
-3. Restore the saved configuration for **only** `blood-link-asg`, then start a deliberate recovery refresh after reviewing current capacity/health. Preserve the configuration kind: never use `--launch-template` to recover a mixed group. For the currently reported mixed configuration, the following example extracts its protected saved policy and desired configuration. These commands are operator instructions; they are not executed by preparing this repository:
+1. Stop concurrent deployment commands and check whether a deployment process is still active. Inspect the original receipt and current ASG. Identify the previous known-good numbered version and any active refresh. If the start outcome is uncertain or the process stopped at `submitting`, reconcile ownership before any recovery write; an empty refresh-history result alone is not proof that the request was rejected.
+2. Only if this failed rollout's exact known refresh ID is still active, cancel it, verify the returned cancellation ID, then poll `describe-instance-refreshes` until it is terminal. A cancellation request alone is not confirmation that replacement work has stopped. Do not cancel another operator's refresh, and coordinate access because cancellation targets the ASG rather than an ID.
+3. Confirm positive capacity, no active refresh, and that the full current ASG policy still matches the failed deployment's installed policy. Restore the saved configuration for **only** `blood-link-asg`, verify that full policy by readback, then start a deliberate recovery refresh after reviewing current capacity/health. Preserve the configuration kind: never use `--launch-template` to recover a mixed group. For the currently reported attribute-based mixed configuration, the following example extracts the protected saved policy and omits unsupported refresh parameters. These commands are operator instructions requiring separate authorization; they are not executed by preparing this repository:
 
 ```sh
 (
 set -Eeuo pipefail
 umask 077
 STATE_FILE='<private path to the original deployment receipt>'
+export AWS_PROFILE=bloodlink-deploy AWS_REGION=ap-southeast-2
 RECOVERY_DIRECTORY="$(mktemp -d)"
 trap 'rm -rf -- "$RECOVERY_DIRECTORY"' EXIT
 python3 - "$STATE_FILE" "$RECOVERY_DIRECTORY" <<'PY'
@@ -205,38 +210,98 @@ import json, os, pathlib, sys
 with open(sys.argv[1], encoding='utf-8') as source:
     state = json.load(source)
 configuration = state.get('previousAsgConfiguration')
+installed = state.get('newAsgConfiguration')
 if (state.get('asg') != 'blood-link-asg'
         or state.get('configurationKind') != 'mixed'
         or not isinstance(configuration, dict)
-        or set(configuration) != {'MixedInstancesPolicy'}):
+        or set(configuration) != {'MixedInstancesPolicy'}
+        or not isinstance(installed, dict)
+        or set(installed) != {'MixedInstancesPolicy'}):
     raise SystemExit('Review the receipt: expected the original BloodLink mixed configuration.')
+if state.get('refreshConflict') or state.get('refreshStartOutcome') in {'submitting', 'uncertain'}:
+    raise SystemExit('Stop: reconcile the uncertain or conflicting start through a separately reviewed recovery procedure.')
 policy = configuration['MixedInstancesPolicy']
 specification = policy['LaunchTemplate']['LaunchTemplateSpecification']
 version = specification.get('Version', '')
 if (specification.get('LaunchTemplateId') != 'lt-07e111ef481d12102'
         or not isinstance(version, str) or not version.isdigit() or int(version) < 1):
     raise SystemExit('Review the saved explicit template ID/version before recovery.')
-root = pathlib.Path(sys.argv[2])
-for filename, value in [('mixed-policy.json', policy), ('desired-configuration.json', configuration)]:
-    destination = root / filename
+for name, value in [('mixed-policy.json', policy), ('installed-policy.json', installed['MixedInstancesPolicy'])]:
+    destination = pathlib.Path(sys.argv[2]) / name
     with destination.open('x', encoding='utf-8') as output:
         json.dump(value, output)
     os.chmod(destination, 0o600)
 PY
+cat >"$RECOVERY_DIRECTORY/verify-state.py" <<'PY'
+import json, pathlib, re, sys
+root = pathlib.Path(sys.argv[1])
+expected = json.loads((root / sys.argv[2]).read_text())
+identity = json.loads((root / 'identity.json').read_text())
+response = json.loads((root / 'readback.json').read_text())
+history = json.loads((root / 'refreshes.json').read_text())
+groups = response.get('AutoScalingGroups', [])
+if (identity.get('Account') != '753974371855'
+        or not re.fullmatch(r'arn:aws:(?:iam|sts)::753974371855:.+', identity.get('Arn', ''))):
+    raise SystemExit('Recovery stopped: the approved account was not verified.')
+if len(groups) != 1:
+    raise SystemExit('Recovery stopped: expected exactly one ASG.')
+group = groups[0]
+capacity = group.get('DesiredCapacity')
+if (group.get('AutoScalingGroupName') != 'blood-link-asg'
+        or not re.fullmatch(r'arn:aws:autoscaling:ap-southeast-2:753974371855:autoScalingGroup:[^:]+:autoScalingGroupName/blood-link-asg', group.get('AutoScalingGroupARN', ''))
+        or type(capacity) is not int or capacity <= 0
+        or group.get('LaunchTemplate') is not None or group.get('LaunchConfigurationName')):
+    raise SystemExit('Recovery stopped: exact BloodLink identity, positive capacity and mixed configuration were not verified.')
+actual = group.get('MixedInstancesPolicy')
+if not isinstance(actual, dict):
+    raise SystemExit('Recovery stopped: expected the full mixed policy.')
+for policy in (expected, actual):
+    template = policy['LaunchTemplate']
+    specifications = [template['LaunchTemplateSpecification']]
+    specifications += [override['LaunchTemplateSpecification'] for override in template.get('Overrides', []) if 'LaunchTemplateSpecification' in override]
+    for specification in specifications:
+        version = specification.get('Version', '')
+        if (specification.get('LaunchTemplateId') != 'lt-07e111ef481d12102'
+                or not isinstance(version, str) or not version.isdigit() or int(version) < 1):
+            raise SystemExit('Recovery stopped: expected the exact template and numeric versions.')
+        specification.pop('LaunchTemplateName', None)
+active = {'Pending', 'InProgress', 'Baking', 'Cancelling', 'RollbackInProgress'}
+terminal = {'Successful', 'Failed', 'Cancelled', 'RollbackFailed', 'RollbackSuccessful'}
+refreshes = history.get('InstanceRefreshes')
+if (not isinstance(refreshes, list) or history.get('NextToken')
+        or any(item.get('Status') not in terminal for item in refreshes)):
+    raise SystemExit('Recovery stopped: a refresh is active or its complete terminal state is unverified.')
+if actual != expected:
+    raise SystemExit('Recovery stopped: the complete current mixed policy differs from the expected snapshot.')
+PY
+aws sts get-caller-identity --region ap-southeast-2 >"$RECOVERY_DIRECTORY/identity.json"
+aws autoscaling describe-auto-scaling-groups \
+  --region ap-southeast-2 \
+  --auto-scaling-group-names blood-link-asg >"$RECOVERY_DIRECTORY/readback.json"
+aws autoscaling describe-instance-refreshes \
+  --region ap-southeast-2 \
+  --auto-scaling-group-name blood-link-asg >"$RECOVERY_DIRECTORY/refreshes.json"
+python3 "$RECOVERY_DIRECTORY/verify-state.py" "$RECOVERY_DIRECTORY" installed-policy.json
 aws autoscaling update-auto-scaling-group \
   --region ap-southeast-2 \
   --auto-scaling-group-name blood-link-asg \
   --mixed-instances-policy "file://$RECOVERY_DIRECTORY/mixed-policy.json"
+aws autoscaling describe-auto-scaling-groups \
+  --region ap-southeast-2 \
+  --auto-scaling-group-names blood-link-asg >"$RECOVERY_DIRECTORY/readback.json"
+aws autoscaling describe-instance-refreshes \
+  --region ap-southeast-2 \
+  --auto-scaling-group-name blood-link-asg >"$RECOVERY_DIRECTORY/refreshes.json"
+python3 "$RECOVERY_DIRECTORY/verify-state.py" "$RECOVERY_DIRECTORY" mixed-policy.json
 aws autoscaling start-instance-refresh \
   --region ap-southeast-2 \
   --auto-scaling-group-name blood-link-asg \
   --strategy Rolling \
-  --desired-configuration "file://$RECOVERY_DIRECTORY/desired-configuration.json" \
-  --preferences '{"MinHealthyPercentage":100,"MaxHealthyPercentage":200,"SkipMatching":true,"AutoRollback":false}'
+  --preferences '{"MinHealthyPercentage":100,"MaxHealthyPercentage":200,"AutoRollback":false}'
 )
 ```
 
-4. Record the returned recovery refresh ID, monitor that specific refresh to success and verify the full saved policy, ASG instance versions, target health and `https://bloodlink24.in/health`. For a simple ASG, use its saved `previousAsgConfiguration.LaunchTemplate` with `--launch-template` and its full saved configuration as refresh desired configuration instead. A healthy old instance behind the ALB alone does not prove that all replacements succeeded.
+4. Record the returned recovery refresh ID, monitor that specific refresh to success and verify the full saved policy, ASG instance versions, target health and `https://bloodlink24.in/health`. If the start response is uncertain, stop and reconcile it instead of repeating the start or inferring ownership from history. For a simple ASG, restore its saved `previousAsgConfiguration.LaunchTemplate` with `--launch-template`; supported non-attribute groups may supply desired configuration and skip matching, but never copy those parameters into an `InstanceRequirements` refresh. A healthy old instance behind the ALB alone does not prove that all replacements succeeded.
 
 Retain the earlier S3 object versions, AMI and compatible runtime secret version. Restoring application files does not reverse database schema or data changes. `/health` checks the server, not the database/email provider; also verify sign-in, request matching and designated test email delivery after a rollout. This web rollout does not migrate the email worker to Lambda or enable a worker on every web instance.
 

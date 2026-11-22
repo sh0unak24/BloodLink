@@ -154,4 +154,4 @@ async function main(){
  console.log(JSON.stringify(result,null,2));
  if(result.blockedBy?.length){console.error('Production rollout is blocked. No AWS mutation was performed.');process.exitCode=2;}
 }
-if(process.argv[1]&&pathToFileURL(path.resolve(process.argv[1])).href===import.meta.url)try{await main();}catch(error){console.error('Manual BloodLink deployment: '+error.message);if(error.receipt)console.error('Private recovery receipt: '+error.receipt);process.exitCode=error instanceof ZeroDesiredCapacityError?2:1;}
+if(process.argv[1]&&pathToFileURL(path.resolve(process.argv[1])).href===import.meta.url)try{await main();}catch(error){console.error('Manual BloodLink deployment: '+error.message);if(error.receipt)console.error('Private recovery receipt: '+error.receipt);if(error.deploymentRecovery)console.error('Deployment recovery: '+JSON.stringify(error.deploymentRecovery));process.exitCode=error instanceof ZeroDesiredCapacityError?2:1;}
