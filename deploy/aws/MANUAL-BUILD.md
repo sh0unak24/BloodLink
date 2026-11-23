@@ -162,10 +162,10 @@ npm run deploy:aws -- validate \
   --directory "$RELEASE_DIRECTORY" --commit "$COMMIT_SHA"
 npm run deploy:aws -- plan \
   --directory "$RELEASE_DIRECTORY" --commit "$COMMIT_SHA" \
-  --expected-version 6
+  --expected-version 7
 ```
 
-Before copying files, create that ignored local output directory through your normal build preparation; the copy commands above use the exact existing path you select. Compare the printed archive digest with the trusted builder output. The plan remains blocked at desired capacity **0** and performs no AWS writes. Leave capacity at **0** during preparation. A future deployment is a separate explicitly approved action; none of the build/validation steps authorizes it.
+Before copying files, create that ignored local output directory through your normal build preparation; the copy commands above use the exact existing path you select. Compare the printed archive digest with the trusted builder output. The plan performs no AWS writes and remains blocked if live desired capacity is **0**. Production is currently operator-reported as standard `LaunchTemplate` version **7**, desired capacity **1**; verify those values without changing capacity during preparation. A future deployment is a separate explicitly approved action; none of the build/validation steps authorizes it.
 
 If the same release was already published through a separately authorized legacy `--publish`/`publish-release` action, preserve the original receipt. Download each of the three files using its **own exact S3 VersionId** from that receipt, then validate and reuse those exact bytes. Do not rebuild the same commit to replace existing immutable objects. Legacy publisher commands are retained for compatibility but are not invoked automatically by the Mac deployment command.
 

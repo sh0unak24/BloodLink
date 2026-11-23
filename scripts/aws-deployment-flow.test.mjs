@@ -6,7 +6,7 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {deploy,PRODUCTION,AwsOperationError,checkProductionCapacity,ZeroDesiredCapacityError} from './deploy-aws.mjs';
+import {deploy,deployManually,PRODUCTION,AwsOperationError,checkProductionCapacity,ZeroDesiredCapacityError,ApprovalDeclinedError,asgTemplateConfiguration} from './deploy-aws.mjs';
 
 const commit='a'.repeat(40),targetGroupArn='arn:aws:elasticloadbalancing:ap-southeast-2:753974371855:targetgroup/bloodlink/1234567890abcdef';
 const value=(args,flag)=>args.includes(flag)?args[args.indexOf(flag)+1]:undefined;
@@ -33,7 +33,7 @@ async function infrastructure(options={}){
  const api={calls,objects,sourceData,get group(){return group;},get template(){return template;},get active(){return active;},set active(value){active=value;}};
  api.aws=async(service,operation,args=[])=>{
   calls.push({service,operation,args:structuredClone(args)});
-  if(service==='sts'&&operation==='get-caller-identity')return {Account:options.wrongAccount?'000000000000':PRODUCTION.account};
+  if(service==='sts'&&operation==='get-caller-identity')return {Account:options.wrongAccount?'000000000000':PRODUCTION.account,Arn:'arn:aws:iam::'+PRODUCTION.account+':user/offline-manual-deployer'};
   if(service==='s3api'){
    if(operation==='get-bucket-versioning')return {Status:options.unversioned?'Suspended':'Enabled'};
    const key=value(args,'--key');
@@ -153,6 +153,42 @@ test('deploy verifies existing infrastructure, preserves the template, pins S3 a
  for(const call of api.calls.filter(call=>call.operation==='head-object'))assert.equal(call.args.includes('--checksum-mode'),false,'HEAD must not silently add checksum-mode KMS dependencies');
  for(const call of api.calls.filter(call=>call.operation==='get-object'))assert.ok(call.args.includes('--version-id'),'Reuse reads remain version-pinned');
 }));
+
+for(const mixed of [false,true]){
+ const kind=mixed?'mixed':'simple';
+ test('manual core deployment preserves the '+kind+' configuration and requires approval before writes',()=>fixture(async args=>{
+  const api=await infrastructure({mixed});let approvals=0;
+  if(!mixed)api.group.LaunchTemplate.LaunchTemplateName='bloodlink-template-1';
+  const original=asgTemplateConfiguration(api.group),env={AWS_TARGET_GROUP_ARN:targetGroupArn,AWS_DEPLOYMENT_STATE_FILE:args.stateFile};
+  const state=await deployManually({...args,env,expectedVersion:'3',aws:api.aws,sleep:noDelay,fetcher:healthy,approve:async review=>{
+   approvals++;assert.equal(mutations(api).length,0);assert.equal(review.configurationKind,kind);assert.equal(review.previousLaunchTemplateVersion,'3');assert.deepEqual(review.previousAsgConfiguration,original);return true;
+  }});
+  assert.equal(approvals,1);assert.equal(state.phase,'successful');assert.equal(state.configurationKind,kind);assert.deepEqual(state.previousAsgConfiguration,original);
+  assert.deepEqual(asgTemplateConfiguration(api.group,{version:'3'}),original);assert.equal(api.group.DesiredCapacity,1);
+  const updates=api.calls.filter(call=>call.operation==='update-auto-scaling-group');assert.equal(updates.length,1);
+  assert.ok(updates[0].args.includes(mixed?'--mixed-instances-policy':'--launch-template'));assert.equal(updates[0].args.includes(mixed?'--launch-template':'--mixed-instances-policy'),false);
+  assert.equal(state.refreshMode,mixed?'group-configuration':'desired-configuration');assert.equal(state.artifactSha256,args.sha256);
+ }));
+
+ test('manual core deployment rejects unapproved or unexpected-version '+kind+' rollouts without writes',()=>fixture(async args=>{
+  const api=await infrastructure({mixed});let approvals=0;
+  const options={...args,expectedVersion:'3',aws:api.aws,sleep:noDelay,fetcher:healthy};
+  await assert.rejects(()=>deployManually(options),error=>error instanceof ApprovalDeclinedError);assert.equal(api.calls.length,0);
+  await assert.rejects(()=>deployManually({...options,approve:async()=>false}),error=>error instanceof ApprovalDeclinedError);
+  await assert.rejects(()=>deployManually({...options,expectedVersion:'4',approve:async()=>{approvals++;return true;}}),/expected numeric template version/);
+  assert.equal(approvals,0);assert.equal(mutations(api).length,0);
+ }));
+
+ test('manual core failure restores the previous numeric version and '+kind+' configuration',()=>fixture(async args=>{
+  const api=await infrastructure({mixed,startDenied:true}),original=asgTemplateConfiguration(api.group);
+  await assert.rejects(()=>deployManually({...args,expectedVersion:'3',aws:api.aws,sleep:noDelay,fetcher:healthy,approve:async()=>true}),error=>error instanceof AwsOperationError&&error.operation==='start-instance-refresh');
+  const state=JSON.parse(await fs.readFile(args.stateFile,'utf8'));
+  assert.equal(state.pointerRestored,true);assert.equal(state.previousLaunchTemplateVersion,'3');assert.equal(state.newLaunchTemplateVersion,'4');assert.equal(state.configurationKind,kind);
+  assert.deepEqual(asgTemplateConfiguration(api.group),original);assert.deepEqual(state.previousAsgConfiguration,original);assert.equal(api.group.DesiredCapacity,1);
+  const updates=api.calls.filter(call=>call.operation==='update-auto-scaling-group');assert.equal(updates.length,2);
+  assert.ok(updates.every(call=>call.args.includes(mixed?'--mixed-instances-policy':'--launch-template')&&!call.args.includes(mixed?'--launch-template':'--mixed-instances-policy')));
+ }));
+}
 
 test('version creation inherits launch tags and the instance profile without requesting resource tagging or a different service role',()=>fixture(async args=>{
  const api=await infrastructure();

@@ -5,7 +5,7 @@ import {randomBytes,createHash} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {promisify,isDeepStrictEqual} from 'node:util';
 import {createInterface} from 'node:readline/promises';
-import {PRODUCTION,AwsOperationError,ZeroDesiredCapacityError,ApprovalDeclinedError,asgTemplateConfiguration,validateRelease,productionPreflight,deploymentConfiguration,deploymentReview,deployManually,assertHealthyFleet,publicHealth} from './deploy-aws.mjs';
+import {PRODUCTION,DEFAULT_EXPECTED_VERSION,AwsOperationError,ZeroDesiredCapacityError,ApprovalDeclinedError,asgTemplateConfiguration,configurationReference,validateRelease,productionPreflight,deploymentConfiguration,deploymentReview,deployManually,assertHealthyFleet,publicHealth} from './deploy-aws.mjs';
 import {sanitizedGitEnvironment,localProfileEnvironment,DEFAULT_PROFILE} from './manual-aws.mjs';
 
 const execute=promisify(execFile),project=fileURLToPath(new URL('../',import.meta.url));
@@ -37,30 +37,29 @@ export function profileAws({isApproved=()=>false,runner=execute,sourceEnvironmen
  };
 }
 
-export async function manualStatus({aws=profileAws(),expectedVersion='6'}={}){
+export async function manualStatus({aws=profileAws(),expectedVersion=DEFAULT_EXPECTED_VERSION}={}){
  expectedVersion=versionValue(expectedVersion);
  const identity=await aws('sts','get-caller-identity');
  if(identity.Account!==PRODUCTION.account||!new RegExp('^arn:aws:(?:iam|sts)::'+PRODUCTION.account+':').test(identity.Arn||''))throw Error('The named AWS profile did not verify the expected account and principal ARN.');
  const response=await aws('autoscaling','describe-auto-scaling-groups',['--auto-scaling-group-names',PRODUCTION.asg]),group=response.AutoScalingGroups?.[0];
  if(response.AutoScalingGroups?.length!==1||group?.AutoScalingGroupName!==PRODUCTION.asg||!new RegExp('^arn:aws:autoscaling:'+PRODUCTION.region+':'+PRODUCTION.account+':autoScalingGroup:[^:]+:autoScalingGroupName/'+PRODUCTION.asg+'$').test(group?.AutoScalingGroupARN||''))throw Error('The exact BloodLink ASG could not be verified.');
- const configuration=asgTemplateConfiguration(group),reference=configuration.MixedInstancesPolicy?.LaunchTemplate.LaunchTemplateSpecification;
- if(!reference)throw Error('The manual deployment must preserve the existing MixedInstancesPolicy.');
+ const configuration=asgTemplateConfiguration(group),reference=configurationReference(configuration);
  if(!Number.isInteger(group.DesiredCapacity)||group.DesiredCapacity<0)throw Error('The ASG desired capacity could not be verified.');
  const reasons=[];
  if(group.DesiredCapacity===0)reasons.push('ZERO_DESIRED_CAPACITY');
  if(reference.Version!==expectedVersion)reasons.push('UNEXPECTED_TEMPLATE_VERSION');
- return {readOnly:true,profile:PROFILE,...PRODUCTION,principalArn:identity.Arn,configurationKind:'mixed',currentVersion:reference.Version,expectedVersion,desiredCapacity:group.DesiredCapacity,targetGroupArns:group.TargetGroupARNs||[],rolloutAllowed:reasons.length===0,blockedBy:reasons,configuration};
+ return {readOnly:true,profile:PROFILE,...PRODUCTION,principalArn:identity.Arn,configurationKind:configuration.MixedInstancesPolicy?'mixed':'simple',currentVersion:reference.Version,expectedVersion,desiredCapacity:group.DesiredCapacity,minimumCapacity:group.MinSize,maximumCapacity:group.MaxSize,targetGroupArns:group.TargetGroupARNs||[],rolloutAllowed:reasons.length===0,blockedBy:reasons,configuration};
 }
 function targetFor(status,env){
  const selected=env.AWS_TARGET_GROUP_ARN||(status.targetGroupArns.length===1?status.targetGroupArns[0]:null);
  if(!selected||!status.targetGroupArns.includes(selected))throw Error('Set AWS_TARGET_GROUP_ARN to one attached BloodLink target group; none is guessed when there are multiple.');
  return selected;
 }
-export async function manualPlan({directory,commit,expectedVersion='6',env=process.env,aws=profileAws()}={}){
+export async function manualPlan({directory,commit,expectedVersion=DEFAULT_EXPECTED_VERSION,env=process.env,aws=profileAws()}={}){
  commitValue(commit);const release=await validateRelease(directory,commit),status=await manualStatus({aws,expectedVersion});
  if(!status.rolloutAllowed)return {...status,commit,archiveSha256:release.sha256,phase:'blocked',noAwsWrites:true};
  const config=deploymentConfiguration({...env,AWS_TARGET_GROUP_ARN:targetFor(status,env)}),source=await productionPreflight({config,aws});
- if(!source.configuration.MixedInstancesPolicy||source.version!==String(expectedVersion))throw Error('The ASG changed during plan inspection; obtain a fresh plan.');
+ if(source.version!==String(expectedVersion)||!isDeepStrictEqual(source.configuration,status.configuration))throw Error('The ASG changed during plan inspection; obtain a fresh plan.');
  return {...deploymentReview({config,source,release,commit}),profile:PROFILE,expectedVersion:String(expectedVersion),readOnly:true,noAwsWrites:true,phase:'ready-for-approval',config};
 }
 
@@ -88,13 +87,13 @@ export function approvalPhrase(commit){return 'DEPLOY '+PRODUCTION.asg+' '+commi
 export async function terminalApproval(review,{input=process.stdin,output=process.stdout}={}){
  if(!input.isTTY||!output.isTTY)throw Error('Deployment approval requires an interactive terminal; no noninteractive approval flag is supported.');
  const summary={...review};delete summary.previousAsgConfiguration;delete summary.config;
- summary.mixedPolicySha256=createHash('sha256').update(JSON.stringify(review.previousAsgConfiguration)).digest('hex');
+ summary.asgConfigurationSha256=createHash('sha256').update(JSON.stringify(review.previousAsgConfiguration)).digest('hex');
  output.write(JSON.stringify(summary,null,2)+'\n\nApproval permits immutable S3 uploads, an artifact-only template version, this ASG update/refresh, and guarded cancellation/pointer restoration on failure. It does not change desired capacity or fully roll back replaced instances.\n');
  const readline=createInterface({input,output});
  try{return await readline.question('\nType "'+approvalPhrase(review.commit)+'" to proceed, or press Enter to cancel: ')===approvalPhrase(review.commit);}
  finally{readline.close();}
 }
-export async function runManualDeployment({directory,commit,expectedVersion='6',env=process.env,root=project,confirm=terminalApproval,aws,checkCheckout=inspectManualCheckout,sleep,now,fetcher}={}){
+export async function runManualDeployment({directory,commit,expectedVersion=DEFAULT_EXPECTED_VERSION,env=process.env,root=project,confirm=terminalApproval,aws,checkCheckout=inspectManualCheckout,sleep,now,fetcher}={}){
  commitValue(commit);versionValue(expectedVersion);let approved=false;
  const client=aws||profileAws({isApproved:()=>approved});
  return withManualLock({root,commit},async stateDirectory=>{
@@ -120,16 +119,19 @@ export async function runManualDeployment({directory,commit,expectedVersion='6',
 export async function verifyManualReceipt({receipt,env=process.env,aws=profileAws(),fetcher=fetch}={}){
  const info=await fs.lstat(receipt);if(!info.isFile()||info.isSymbolicLink()||info.size>1024**2)throw Error('Use a regular private deployment receipt.');
  const state=JSON.parse(await fs.readFile(receipt,'utf8'));commitValue(state.commit);
- if(state.asg!==PRODUCTION.asg||state.launchTemplateId!==PRODUCTION.launchTemplateId||state.bucket!==PRODUCTION.bucket||state.configurationKind!=='mixed'||!state.newAsgConfiguration?.MixedInstancesPolicy)throw Error('The receipt is not a BloodLink mixed-policy rollout.');
- const version=versionValue(state.newLaunchTemplateVersion),status=await manualStatus({aws,expectedVersion:version});
+ if(state.asg!==PRODUCTION.asg||state.launchTemplateId!==PRODUCTION.launchTemplateId||state.bucket!==PRODUCTION.bucket)throw Error('The receipt is not a BloodLink rollout.');
+ const saved=asgTemplateConfiguration(state.newAsgConfiguration),previous=asgTemplateConfiguration(state.previousAsgConfiguration),kind=saved.MixedInstancesPolicy?'mixed':'simple';
+ const version=versionValue(state.newLaunchTemplateVersion);
+ if(state.configurationKind!==kind||(previous.MixedInstancesPolicy?'mixed':'simple')!==kind||!isDeepStrictEqual(saved,state.newAsgConfiguration)||!isDeepStrictEqual(previous,state.previousAsgConfiguration)||configurationReference(saved).Version!==version||configurationReference(previous).Version!==versionValue(state.previousLaunchTemplateVersion))throw Error('The receipt configuration type or numeric Launch Template versions are inconsistent.');
+ const status=await manualStatus({aws,expectedVersion:version});
  if(status.blockedBy.includes('ZERO_DESIRED_CAPACITY'))throw new ZeroDesiredCapacityError();
- if(!status.rolloutAllowed||!isDeepStrictEqual(status.configuration,state.newAsgConfiguration))throw Error('The current complete mixed policy does not match the saved rollout.');
+ if(!status.rolloutAllowed||!isDeepStrictEqual(status.configuration,saved))throw Error('The current complete ASG configuration does not match the saved rollout.');
  const config=deploymentConfiguration({...env,AWS_TARGET_GROUP_ARN:targetFor(status,env)}),source=await productionPreflight({config,aws});
- if(!isDeepStrictEqual(source.configuration,state.newAsgConfiguration)||source.userData.artifact.key!==state.artifactKey||source.userData.artifact.versionId!==state.artifactVersionId||source.userData.artifact.sha256!==state.artifactSha256)throw Error('The current mixed policy or pinned artifact differs from the deployment receipt.');
+ if(!isDeepStrictEqual(source.configuration,saved)||source.userData.artifact.key!==state.artifactKey||source.userData.artifact.versionId!==state.artifactVersionId||source.userData.artifact.sha256!==state.artifactSha256)throw Error('The current ASG configuration or pinned artifact differs from the deployment receipt.');
  if(source.active)throw Error('A refresh is still active; wait for the owned deployment to finish before reporting verification success.');
  const health=await aws('elbv2','describe-target-health',['--target-group-arn',config.targetGroupArn]);
  assertHealthyFleet(source.group,health,config,version);await publicHealth(fetcher);
- return {readOnly:true,profile:PROFILE,commit:state.commit,version,configurationKind:'mixed',healthy:true,noAwsWrites:true};
+ return {readOnly:true,profile:PROFILE,commit:state.commit,version,configurationKind:kind,healthy:true,noAwsWrites:true};
 }
 
 async function main(){
@@ -141,14 +143,14 @@ async function main(){
  for(let index=0;index<args.length;index+=2){const name=args[index];if(!permitted.includes(name)||options[name]!==undefined||!args[index+1]||args[index+1].startsWith('--'))throw Error('Invalid, repeated or unsupported manual deployment option.');options[name]=args[index+1];}
  if(command==='deploy'&&(!process.stdin.isTTY||!process.stdout.isTTY))throw Error('Manual deployment requires an interactive terminal. Review status/plan first; --yes and environment approval shortcuts are not supported.');
  let result;
- if(command==='status')result=await manualStatus({expectedVersion:options['--expected-version']??'6'});
+ if(command==='status')result=await manualStatus({expectedVersion:options['--expected-version']??DEFAULT_EXPECTED_VERSION});
  else if(command==='verify'){if(!options['--receipt'])throw Error('--receipt is required.');result=await verifyManualReceipt({receipt:path.resolve(options['--receipt'])});}
  else{
   if(!options['--directory'])throw Error('--directory with the verified AL2023 x64 release files is required.');
   const directory=path.resolve(options['--directory']),commit=commitValue(options['--commit']);
   if(command==='validate'){const release=await validateRelease(directory,commit);result={readOnly:true,offline:true,commit,sha256:release.sha256,files:Object.values(release.files),target:'AL2023/linux/x64/Node22'};}
-  else if(command==='plan')result=await manualPlan({directory,commit,expectedVersion:options['--expected-version']??'6'});
-  else result=await runManualDeployment({directory,commit,expectedVersion:options['--expected-version']??'6'});
+  else if(command==='plan')result=await manualPlan({directory,commit,expectedVersion:options['--expected-version']??DEFAULT_EXPECTED_VERSION});
+  else result=await runManualDeployment({directory,commit,expectedVersion:options['--expected-version']??DEFAULT_EXPECTED_VERSION});
  }
  if(result.config)delete result.config;
  console.log(JSON.stringify(result,null,2));

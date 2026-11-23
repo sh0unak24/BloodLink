@@ -9,6 +9,7 @@ import os from 'node:os';
 
 const execute=promisify(execFile);
 export const PRODUCTION=Object.freeze({region:'ap-southeast-2',account:'753974371855',bucket:'bloodlink-artifacts-753974371855',asg:'blood-link-asg',launchTemplateId:'lt-07e111ef481d12102',healthUrl:'https://bloodlink24.in/health'});
+export const DEFAULT_EXPECTED_VERSION='7';
 const artifactNames=['ARTIFACT_KEY','ARTIFACT_VERSION_ID','ARTIFACT_SHA256'];
 const settings=['AWS_REGION','ARTIFACT_BUCKET',...artifactNames];
 const activeStatuses=new Set(['Pending','InProgress','Baking','Cancelling','RollbackInProgress']);
@@ -110,7 +111,7 @@ export async function awsJson(service,operation,args=[]){
 }
 function sameReference(reference,id,version){return reference?.LaunchTemplateId===id&&String(reference.Version)===String(version);}
 const record=value=>Boolean(value)&&typeof value==='object'&&!Array.isArray(value);
-function configurationReference(configuration){return configuration.LaunchTemplate??configuration.MixedInstancesPolicy.LaunchTemplate.LaunchTemplateSpecification;}
+export function configurationReference(configuration){return configuration.LaunchTemplate??configuration.MixedInstancesPolicy.LaunchTemplate.LaunchTemplateSpecification;}
 // Describe responses may contain both ID and name; API requests use the verified
 // ID. Every other policy field is copied, including future distribution fields.
 export function asgTemplateConfiguration(group,{version,config=PRODUCTION}={}){
@@ -337,7 +338,7 @@ export function deploymentReview({config,source,release,commit}){
 export async function deployManually(options={}){
  requireCommit(options.commit);
  if(typeof options.approve!=='function')throw new ApprovalDeclinedError();
- const expectedVersion=numericVersion(options.expectedVersion??'6');
+ const expectedVersion=numericVersion(options.expectedVersion??DEFAULT_EXPECTED_VERSION);
  return runDeployment({...options,manual:true,expectedVersion});
 }
 async function runDeployment({directory,commit,env=process.env,aws=awsJson,sleep=pause,now=Date.now,fetcher=fetch,manual=false,expectedVersion,approve}={}){
@@ -369,7 +370,7 @@ async function runDeployment({directory,commit,env=process.env,aws=awsJson,sleep
   const source=await productionPreflight({config,aws});
   state.previousLaunchTemplateVersion=source.version;state.configurationKind=source.configuration.MixedInstancesPolicy?'mixed':'simple';state.previousAsgConfiguration=source.configuration;await writeState(config,state);
   if(manual){
-   if(!source.configuration.MixedInstancesPolicy||source.version!==expectedVersion)throw Error('The manual deployment requires the reviewed MixedInstancesPolicy and expected numeric template version.');
+   if(source.version!==expectedVersion)throw Error('The manual deployment requires the reviewed ASG configuration and expected numeric template version.');
    if(!new RegExp('^arn:aws:(?:iam|sts)::'+config.account+':').test(source.identity?.Arn||''))throw Error('The manual AWS principal ARN could not be verified.');
    if(await approve(deploymentReview({config,source,release,commit}))!==true)throw new ApprovalDeclinedError();
    const afterApproval=await groupFor(aws,config);sourceStillCurrent(afterApproval,source,config);

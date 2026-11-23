@@ -2,9 +2,9 @@
 
 Target: **Amazon Linux 2023, x86_64/AMD64, Node.js 22, ap-southeast-2**. Instances run the packaged standalone server on port **3000**, behind the existing target group. Launch Template User Data retrieves a versioned S3 object and Secrets Manager configuration. It does not clone Git, install npm packages or install OS packages.
 
-Production deployment is manually initiated from your Mac using **`npm run deploy:aws`** and the existing AWS CLI profile **`bloodlink-deploy`**. GitHub Actions performs CI and artifact validation only; a push or manual Actions run does not deploy. Preparing these files does not upload or change AWS resources. The ASG's reported desired capacity of **0 blocks production rollout**; this command never increases capacity or starts a builder to bypass that block.
+Production deployment is manually initiated from your Mac using **`npm run deploy:aws`** and the existing AWS CLI profile **`bloodlink-deploy`**. GitHub Actions performs CI and artifact validation only; a push or manual Actions run does not deploy. Preparing these files does not upload or change AWS resources. The ASG's latest operator-reported desired capacity is **1**; every plan rechecks the live state. A desired capacity of **0 blocks production rollout**. This command never increases capacity or starts a builder to bypass that block.
 
-The deployment account is `753974371855`, bucket `bloodlink-artifacts-753974371855`, ASG `blood-link-asg`, and Launch Template `lt-07e111ef481d12102`, currently pinned to version **6** through `MixedInstancesPolicy`. The entire existing mixed policy is retained. Production URL: `https://bloodlink24.in`.
+The deployment account is `753974371855`, bucket `bloodlink-artifacts-753974371855`, ASG `blood-link-asg`, and Launch Template `lt-07e111ef481d12102`, currently reported as pinned to numeric version **7** through a standard top-level `LaunchTemplate`, with `MixedInstancesPolicy: null`. Both supported ASG types retain their original configuration type: a standard group remains standard, and a mixed group retains its entire policy. Production URL: `https://bloodlink24.in`.
 
 Build a compatible release separately using [the manual build instructions](MANUAL-BUILD.md), then follow the approval-gated release steps below. No GitHub credential is needed on EC2. [The previous automatic-deployment guide](AUTOMATIC-DEPLOYMENT.md) remains an architecture/IAM and recovery reference, not an active deployment trigger.
 
@@ -23,7 +23,7 @@ The database architecture and email provider have been preserved. Before accepti
 | `scripts/build-aws.sh` | Install locked dependencies, build and package on compatible Linux |
 | `.github/workflows/aws-artifact.yml` | CI only: Node 22 tests and AL2023 packaging; no AWS publication or rollout job |
 | `scripts/deploy-aws-manual.mjs` | Mac entry point: read-only status/plan/verification and explicit approval before publication/rollout |
-| `scripts/deploy-aws.mjs` | Shared validation, immutable publication, User Data preservation, full mixed-policy rollout monitoring and recovery |
+| `scripts/deploy-aws.mjs` | Shared validation, immutable publication, User Data preservation, configuration-preserving rollout monitoring and recovery for standard and mixed ASGs |
 | `.github/workflows/aws-connection-test.yml` | Disabled historical diagnostic retained for offline fixtures; current AWS inspection uses the Mac command |
 | `deploy/aws/user-data.sh` | EC2 bootstrap; fill its deployment fields in the Launch Template |
 | `deploy/aws/render-runtime.py` | Validate Secrets Manager JSON and render a protected service environment file |
@@ -113,7 +113,7 @@ Use Node.js 22, Git and AWS CLI v2 on the Mac. Authenticate through your existin
 cd /Users/shounakjoshi/Documents/ChatGPT/BloodLink
 export AWS_PROFILE=bloodlink-deploy
 export AWS_REGION=ap-southeast-2
-npm run deploy:aws -- status
+npm run deploy:aws -- status --expected-version 7
 ```
 
 `status` is read-only and works without a compiled release. It reports the selected numeric template version and desired capacity. At **0**, rollout remains blocked; no approval prompt can override that, and no command automatically starts instances, changes desired/minimum/maximum capacity, or provisions a builder. A separately approved infrastructure activation must establish a positive healthy baseline before deployment is possible.
@@ -129,12 +129,12 @@ npm run deploy:aws -- validate \
 npm run deploy:aws -- plan \
   --directory "$RELEASE_DIRECTORY" \
   --commit "$COMMIT_SHA" \
-  --expected-version 6
+  --expected-version 7
 ```
 
-`validate` is entirely offline: it checks the archive, SHA-256 sidecar and metadata without AWS access. `plan` validates the artifact and inspects AWS without writing to AWS. It checks the account, approved ASG/template relationship, current numeric version, entire mixed policy, bucket versioning, attached target group and positive healthy baseline. The target-group ARN must come from the real attached group; if multiple groups make selection ambiguous, supply the intended existing ARN through `AWS_TARGET_GROUP_ARN` rather than inventing it. User Data and runtime secrets are not printed.
+`validate` is entirely offline: it checks the archive, SHA-256 sidecar and metadata without AWS access. `plan` validates the artifact and inspects AWS without writing to AWS. It checks the account, approved ASG/template relationship, current numeric version, complete standard or mixed launch configuration, bucket versioning, attached target group and positive healthy baseline. The target-group ARN must come from the real attached group; if multiple groups make selection ambiguous, supply the intended existing ARN through `AWS_TARGET_GROUP_ARN` rather than inventing it. User Data and runtime secrets are not printed.
 
-Version **6** is the currently reviewed baseline. After an authorized deployment changes the ASG's selected version, inspect `status` and provide that actual numeric value with `--expected-version`; `$Latest` and `$Default` remain rejected. A plan does not reserve AWS state or authorize a later deployment.
+Version **7** is the current operator-reported production baseline; confirm it using the read-only status command before planning. After an authorized deployment changes the ASG's selected version, inspect `status` and provide that actual numeric value with `--expected-version`; `$Latest` and `$Default` remain rejected. A plan does not reserve AWS state or authorize a later deployment.
 
 ## Release approval and rollout
 
@@ -144,7 +144,7 @@ The rollout command below is an **AWS mutation command to review before authoriz
 npm run deploy:aws -- deploy \
   --directory "$RELEASE_DIRECTORY" \
   --commit "$COMMIT_SHA" \
-  --expected-version 6
+  --expected-version 7
 ```
 
 Deployment requires a clean committed checkout whose HEAD equals the artifact commit. Modified/staged files and untracked non-ignored files block it; review `.DS_Store` and review ZIPs deliberately instead of letting a tool delete them. No stash, commit, push or cleanup is performed for you.
@@ -153,9 +153,9 @@ A deployment-helper correction changes the reviewed commit too. After separately
 
 After artifact verification and fresh read-only preflight, the tool shows the principal, destination, commit, SHA-256, template baseline and intended rollout. A live terminal must enter the exact phrase **`DEPLOY blood-link-asg <full commit SHA>`**. There is no `--yes` or environment-variable bypass. Refusal, closed input, noninteractive input or a zero-capacity read stops before AWS writes. Revalidation after approval and immediately before writes prevents approval of one artifact/configuration from being reused for changed inputs.
 
-Approved execution conditionally publishes the archive/checksum/metadata under `releases/<commit>/`, retains the archive's actual S3 VersionId, and changes only `ARTIFACT_KEY`, `ARTIFACT_VERSION_ID` and `ARTIFACT_SHA256` in the existing User Data. It verifies the inherited template settings before selecting a new explicit numeric version. The complete `MixedInstancesPolicy`, including overrides, instance requirements, weights and distribution settings, is preserved for update, refresh and recovery; it is never replaced with a simple `LaunchTemplate` configuration.
+Approved execution conditionally publishes the archive/checksum/metadata under `releases/<commit>/`, retains the archive's actual S3 VersionId, and changes only `ARTIFACT_KEY`, `ARTIFACT_VERSION_ID` and `ARTIFACT_SHA256` in the existing User Data. It verifies the inherited template settings before selecting a new explicit numeric version. A standard ASG is updated with `--launch-template` and retains its standard configuration. A mixed ASG is updated with `--mixed-instances-policy`; its complete policy, including overrides, instance requirements, weights and distribution settings, is preserved for update, refresh and recovery. Neither type is converted to the other.
 
-For a mixed policy with `InstanceRequirements`, the helper updates that full ASG policy first, then starts the refresh against the group's selected configuration. It omits both `DesiredConfiguration` and `SkipMatching`, which AWS does not support with attribute-based instance selection. Other supported groups retain those parameters. Both strategies monitor the exact returned refresh ID, the complete ASG policy, every instance's template version and target health, and the public `/health` response. See [AWS instance-refresh limitations](https://docs.aws.amazon.com/autoscaling/ec2/userguide/instance-refresh-overview.html). A pre-existing active refresh blocks a new deployment before publication; the command does not adopt or resume it.
+For a mixed policy with `InstanceRequirements`, the helper updates that full ASG policy first, then starts the refresh against the group's selected configuration. It omits both `DesiredConfiguration` and `SkipMatching`, which AWS does not support with attribute-based instance selection. Other supported groups retain those parameters. Both strategies monitor the exact returned refresh ID, the complete ASG launch configuration, every instance's template version and target health, and the public `/health` response. See [AWS instance-refresh limitations](https://docs.aws.amazon.com/autoscaling/ec2/userguide/instance-refresh-overview.html). A pre-existing active refresh blocks a new deployment before publication; the command does not adopt or resume it.
 
 Each attempt retains a new private receipt at `.next/aws-deployment-manual-<commit>-<unique value>.json`; it does not replace an earlier receipt. Updates are written atomically and record the refresh mode and start outcome, including a submitted request whose result is uncertain. A local `.next/aws-deployment-manual.lock` prevents simultaneous deploy commands from this checkout. Do not remove a stale lock until you have verified that no deployment process is running. This lock cannot coordinate other Macs, AWS operators or scaling policies. AWS has no atomic compare-and-set between these reads and writes; coordinate external changes during the rollout.
 
@@ -168,16 +168,17 @@ Use the exact receipt path printed by the command:
 ```sh
 DEPLOYMENT_RECEIPT='<absolute path to this deployment receipt>'
 npm run deploy:aws -- verify --receipt "$DEPLOYMENT_RECEIPT"
-npm run deploy:aws -- status
+# Replace this placeholder with the newLaunchTemplateVersion saved in the receipt.
+npm run deploy:aws -- status --expected-version '<new numeric version from receipt>'
 ```
 
-Verification is read-only. It checks the saved deployment identity/configuration against the current full mixed policy, intended instance versions, target health and public health. `/health` proves server availability, not database or email connectivity; complete the application checks below separately.
+Verification is read-only. It checks the saved deployment identity/configuration against the current complete standard or mixed launch configuration, intended instance versions, target health and public health. `/health` proves server availability, not database or email connectivity; complete the application checks below separately.
 
 If publication fails, existing immutable objects are retained and the ASG is not advanced. If a rollout fails after its ASG update, the shared engine attempts to cancel only a refresh whose exact ID was returned to this attempt, then restore the saved full previous configuration while capacity stays positive, no foreign refresh is active and no external configuration change is observed. Restoration is reported only after readback. Restoring a launch pointer does **not** replace a partially refreshed fleet.
 
 A timed-out refresh-start request, missing returned ID or interrupted submission has an uncertain outcome. The helper never retries the start or claims another refresh from matching configuration/history. It does not cancel a refresh or restore the pointer while that outcome is uncertain, even if a describe call currently shows no active refresh; use the original receipt and reconcile the request manually. The same stop applies when AWS reports another refresh in progress, even if history appears empty. A known-ID monitoring timeout enters guarded cancellation/recovery instead. Cancellation targets the ASG rather than an ID in the AWS API, so surrounding identity checks cannot eliminate an external race; coordinate operators and verify the returned cancellation ID and terminal status.
 
-Keep the **original** receipt for a failed or interrupted deployment. Stop concurrent deployment attempts, inspect its previous configuration, refresh ID and start outcome, and read the current ASG before choosing a recovery action. A new attempt cannot reconstruct the first attempt's known-good policy from the current pointer. Use the [reviewed full-policy recovery procedure](AUTOMATIC-DEPLOYMENT.md#failure-handling-and-rollback), with `AWS_PROFILE=bloodlink-deploy` and Region `ap-southeast-2`, only after separate operator authorization. Recovery must never convert the mixed group to a simple template selection, use version aliases, overwrite an external change or raise capacity to bypass zero. A deliberate recovery refresh may be needed after assessing the actual fleet.
+Keep the **original** receipt for a failed or interrupted deployment. Stop concurrent deployment attempts, inspect its previous configuration, refresh ID and start outcome, and read the current ASG before choosing a recovery action. A new attempt cannot reconstruct the first attempt's known-good policy from the current pointer. Use the [reviewed full-policy recovery procedure](AUTOMATIC-DEPLOYMENT.md#failure-handling-and-rollback), with `AWS_PROFILE=bloodlink-deploy` and Region `ap-southeast-2`, only after separate operator authorization. Recovery restores the receipt's previous explicit numeric version using the same configuration type: `LaunchTemplate` for a standard group, or the complete `MixedInstancesPolicy` for a mixed group. It must never convert between types, use version aliases, overwrite an external change or raise capacity to bypass zero. A deliberate recovery refresh may be needed after assessing the actual fleet.
 
 ## Prepare the custom AMI
 
@@ -228,10 +229,10 @@ Use the bootstrap log path printed by the script for its dedicated log. Do not p
 
 After network dependencies are resolved, verify donor and requester sign-in, private route protection, saved coordinates and a designated test request. Verify that the separate worker processes it and that production cookies are secure over HTTPS. Send an intentional test email only to an inbox you control and confirm actual delivery. Restart/reboot a test instance to verify service recovery. No live AWS, ASG or email test is performed by preparing these files.
 
-For a new version, the approval-gated Mac command publishes the reviewed commit's immutable archive and rolls out a verified artifact-only Launch Template version. Follow the manual verification/recovery section above on failure. For a separately authorized rollback, use the original receipt's **full previous mixed policy and numeric Launch Template version** with its known archive and compatible configuration, then perform a deliberate recovery refresh after assessing availability. Retain the previous artifact, secret version and AMI. Local instance release history does not replace an ASG rollback plan.
+For a new version, the approval-gated Mac command publishes the reviewed commit's immutable archive and rolls out a verified artifact-only Launch Template version. Follow the manual verification/recovery section above on failure. For a separately authorized rollback, use the original receipt's **full previous launch configuration and numeric Launch Template version** with its known archive and compatible configuration, then perform a deliberate recovery refresh after assessing availability. Retain the previous artifact, secret version and AMI. Local instance release history does not replace an ASG rollback plan.
 
 Rollback of application files does **not** reverse PostgreSQL schema or data changes. The existing app checks/updates its schema at first DB connection; coordinate backups and schema compatibility before a rollout. No database migration or provider switch is added by this deployment work.
 
 ## Verification limits and remaining inputs
 
-The shared engine pins the supplied account, bucket/prefix, ASG, expected Launch Template ID and public URL. It discovers release VersionIds and verifies the actual ASG/template relationship at runtime. The reported version **6** and capacity **0** must be confirmed by read-only inspection; no production mutation is performed while preparing this implementation. The target-group ARN, profile's effective IAM permissions, runtime role/secret references, inherited resources and network routes still need operator review. A local macOS check cannot prove AL2023 native compatibility; build and smoke-test the actual compatible Linux artifact. IAM, bootstrap, ALB registration, rollback capacity and dependency connectivity require separately approved controlled testing. The current zero-capacity state and an unbuilt/unreviewed release are deployment blockers, not conditions this tool repairs automatically.
+The shared engine pins the supplied account, bucket/prefix, ASG, expected Launch Template ID and public URL. It discovers release VersionIds and verifies the actual ASG/template relationship at runtime. The reported standard `LaunchTemplate` version **7** and desired capacity **1** must be confirmed by read-only inspection; no production mutation is performed while preparing this implementation. The target-group ARN, profile's effective IAM permissions, runtime role/secret references, inherited resources and network routes still need operator review. A local macOS check cannot prove AL2023 native compatibility; build and smoke-test the actual compatible Linux artifact. IAM, bootstrap, ALB registration, rollback capacity and dependency connectivity require separately approved controlled testing. A live zero-capacity or unhealthy state and an unbuilt/unreviewed release remain deployment blockers, not conditions this tool repairs automatically. These local compatibility changes do not themselves verify production or authorize a rollout.
