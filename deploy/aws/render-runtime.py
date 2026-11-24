@@ -15,6 +15,7 @@ ALLOWLIST = frozenset({
     'DATABASE_URL', 'BLOODLINK_APP_URL', 'RESEND_EMAIL_MODE', 'RESEND_API_KEY',
     'RESEND_FROM', 'RESEND_DONOR_ALERT_TEMPLATE_ID', 'RESEND_TEST_TO',
     'RESEND_LOCAL_TEST_RECIPIENTS', 'NODE_ENV', 'HOSTNAME', 'PORT', 'COOKIE_SECURE',
+    'NOTIFICATION_EMAIL_TRANSPORT', 'BLOODLINK_SQS_QUEUE_URL', 'AWS_REGION',
 })
 FIXED = {'NODE_ENV': 'production', 'HOSTNAME': '0.0.0.0', 'PORT': '3000', 'COOKIE_SECURE': 'true'}
 
@@ -60,6 +61,13 @@ def runtime_values(raw):
     mode = values.get('RESEND_EMAIL_MODE', 'off').strip().lower() or 'off'
     if mode not in ('off', 'test', 'live'):
         raise ConfigurationError('RESEND_EMAIL_MODE must be off, test or live.')
+    transport = values.get('NOTIFICATION_EMAIL_TRANSPORT', 'direct')
+    if transport not in ('direct', 'sqs'):
+        raise ConfigurationError('NOTIFICATION_EMAIL_TRANSPORT must be direct or sqs.')
+    if values.get('AWS_REGION', 'ap-southeast-2') != 'ap-southeast-2':
+        raise ConfigurationError('Notification AWS region must be ap-southeast-2.')
+    if transport == 'sqs' and mode != 'off' and values.get('BLOODLINK_SQS_QUEUE_URL') != 'https://sqs.ap-southeast-2.amazonaws.com/753974371855/bloodlink-jobs':
+        raise ConfigurationError('Configure the existing BloodLink SQS queue URL.')
     app_url = values.get('BLOODLINK_APP_URL', '')
     if app_url or mode != 'off':
         try:
@@ -71,7 +79,7 @@ def runtime_values(raw):
         if not valid_url:
             raise ConfigurationError('BLOODLINK_APP_URL must be the public HTTPS website URL when supplied or email is enabled.')
     if mode != 'off':
-        for key in ('RESEND_API_KEY', 'RESEND_DONOR_ALERT_TEMPLATE_ID'):
+        for key in (('RESEND_API_KEY', 'RESEND_DONOR_ALERT_TEMPLATE_ID') if transport == 'direct' else ('RESEND_DONOR_ALERT_TEMPLATE_ID',)):
             if not values.get(key, '').strip():
                 raise ConfigurationError('Enabled email requires its sending key and published template.')
         if mode == 'live' and not values.get('RESEND_FROM', '').strip():
@@ -89,7 +97,7 @@ def environment_text(values):
 
 
 def validate_application(values, node, release, runtime_user=None):
-    script = "globalThis.fetch=async()=>{throw Error('Network is disabled for configuration validation')}; const {getEmailConfig}=await import('./lib/resend-email.mjs'); getEmailConfig();"
+    script = "globalThis.fetch=async()=>{throw Error('Network is disabled for configuration validation')}; const {getEmailConfig}=await import('./lib/resend-email.mjs'); getEmailConfig(process.env,{requireApiKey:process.env.NOTIFICATION_EMAIL_TRANSPORT!=='sqs'}); if(process.env.NOTIFICATION_EMAIL_TRANSPORT==='sqs'){const {publisherConfiguration}=await import('./lib/sqs-outbox-publisher.mjs'); publisherConfiguration();}"
     identity = {}
     if runtime_user:
         try:

@@ -1,11 +1,15 @@
 import {pathToFileURL} from 'node:url';
 import {db,deliver,claimEmailJobs,isEmailJobCurrent,finishEmailJob} from '../lib/db.mjs';
 import {getEmailConfig,sendDonorAlert} from '../lib/resend-email.mjs';
+import {notificationTransport,publishNotificationOutbox} from '../lib/sqs-outbox-publisher.mjs';
+
+export function emailPollInterval(env=process.env){return notificationTransport(env)==='sqs'?15000:3000;}
 
 // Imported by integration checks without starting an additional worker loop.
 export async function processEmailQueue({pool,env=process.env,send=sendDonorAlert,notificationIds}={}){
- const config=getEmailConfig(env);
  const result={accepted:0,cancelled:0,retrying:0,failed:0};
+ if(notificationTransport(env)!=='direct')return result;
+ const config=getEmailConfig(env);
  if(config.mode==='off')return result;
  pool=pool||await db();
  // Claim just before each send; later jobs must not spend their lease waiting
@@ -28,13 +32,13 @@ export async function processEmailQueue({pool,env=process.env,send=sendDonorAler
   // A database outage after provider acceptance leaves the lease recoverable;
   // retrying uses the same provider idempotency key rather than sending twice.
   const saved=await finishEmailJob(pool,job,{providerEmailId:sent.providerEmailId});
-  if(saved.updated){result.accepted++;console.log('Resend accepted donor alert:',sent.providerEmailId);}
+  if(saved.updated)result.accepted++;
  }
  return result;
 }
 
 export function startWorker(){
- console.log('BloodLink notification worker started. In-app alerts enabled; email follows RESEND_EMAIL_MODE.');
+ console.log('BloodLink notification worker started. In-app alerts enabled; email transport follows configuration.');
  let stopped=false,inAppTimer,emailTimer;
  async function inAppTick(){
   try{const result=await deliver();if(result.rowCount)console.log(`Prepared ${result.rowCount} in-app donor notifications`);}
@@ -43,9 +47,16 @@ export function startWorker(){
  }
  async function emailTick(){
   // Independent polling keeps provider timeouts from delaying in-app alerts.
-  try{const result=await processEmailQueue();if(result.retrying||result.failed)console.log(`Email queue: ${result.retrying} retrying, ${result.failed} failed.`);}
+  let interval=3000;
+  try{
+   interval=emailPollInterval();
+   if(notificationTransport()==='sqs'){
+    const result=await publishNotificationOutbox();
+    if(result.published||result.retrying||result.stale)console.log(JSON.stringify({event:'notification_publication',...result}));
+   }else{const result=await processEmailQueue();if(result.retrying||result.failed)console.log(`Email queue: ${result.retrying} retrying, ${result.failed} failed.`);}
+  }
   catch{console.error('Email delivery is unavailable or not configured correctly. In-app alerts remain enabled.');}
-  if(!stopped)emailTimer=setTimeout(emailTick,3000);
+  if(!stopped)emailTimer=setTimeout(emailTick,interval);
  }
  inAppTick();emailTick();
  function stop(){stopped=true;clearTimeout(inAppTimer);clearTimeout(emailTimer);process.exit(0);}

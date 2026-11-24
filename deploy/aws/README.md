@@ -2,7 +2,7 @@
 
 Target: **Amazon Linux 2023, x86_64/AMD64, Node.js 22, ap-southeast-2**. Instances run the packaged standalone server on port **3000**, behind the existing target group. Launch Template User Data retrieves a versioned S3 object and Secrets Manager configuration. It does not clone Git, install npm packages or install OS packages.
 
-Production deployment is manually initiated from your Mac using **`npm run deploy:aws`** and the existing AWS CLI profile **`bloodlink-deploy`**. GitHub Actions performs CI and artifact validation only; a push or manual Actions run does not deploy. Preparing these files does not upload or change AWS resources. The ASG's latest operator-reported desired capacity is **1**; every plan rechecks the live state. A desired capacity of **0 blocks production rollout**. This command never increases capacity or starts a builder to bypass that block.
+Production deployment is manually initiated from your Mac using **`npm run deploy:aws`** and the existing AWS CLI profile **`bloodlink-deploy`**. GitHub Actions performs CI and artifact validation only; a push or manual Actions run does not deploy. Preparing these files does not upload or change AWS resources. The ASG's latest operator-reported desired/minimum/maximum capacity is **0/0/3**; every plan rechecks the live state. A desired capacity of **0 blocks production rollout**. This command never increases capacity or starts a builder to bypass that block.
 
 The deployment account is `753974371855`, bucket `bloodlink-artifacts-753974371855`, ASG `blood-link-asg`, and Launch Template `lt-07e111ef481d12102`, currently reported as pinned to numeric version **7** through a standard top-level `LaunchTemplate`, with `MixedInstancesPolicy: null`. Both supported ASG types retain their original configuration type: a standard group remains standard, and a mixed group retains its entire policy. Production URL: `https://bloodlink24.in`.
 
@@ -27,7 +27,7 @@ The database architecture and email provider have been preserved. Before accepti
 | `.github/workflows/aws-connection-test.yml` | Disabled historical diagnostic retained for offline fixtures; current AWS inspection uses the Mac command |
 | `deploy/aws/user-data.sh` | EC2 bootstrap; fill its deployment fields in the Launch Template |
 | `deploy/aws/render-runtime.py` | Validate Secrets Manager JSON and render a protected service environment file |
-| `deploy/aws/bloodlink-worker.service.template` | Separate worker service; not enabled by web bootstrap |
+| `deploy/aws/bloodlink-worker.service.template` | Worker unit installed/enabled by updated User Data after web health passes |
 | `deploy/aws/*policy.json.example` | Unapplied IAM review templates; `github-deployment-policy.json.example` documents the shared rollout operation scope despite its historical name |
 
 Each archive contains `server.js`, the standalone runtime dependency tree, `.next/static`, any existing `public` assets, and the worker's source and traced dependencies. This repository currently has no `public` directory; the packaging script handles that normally. Bootstrap helpers are included. Source credentials, `.env*` files, `.git`, tests and development screenshots are excluded.
@@ -197,7 +197,9 @@ Do not bake application secrets, personal AWS CLI profiles or access keys into t
 5. Validate one instance first. Review bootstrap logs, service status, local health, asset serving and the dependency network paths. A passing health probe confirms the server is running, not that Neon/Resend are reachable.
 6. Initial infrastructure activation is separate from this manual rollout command. Validate the existing version and a healthy baseline through the approved infrastructure process before deploying application changes. Subsequent application releases use the explicit Mac approval path above; GitHub pushes do not deploy.
 
-User Data downloads the pinned archive using the instance profile, verifies SHA-256 before extraction, retrieves configuration privately, activates a release under `/opt/bloodlink`, and enables `bloodlink.service`. It keeps prior releases for rollback. A rerun performs validation before replacing a running release and does not install new packages.
+Updated User Data downloads the pinned archive using the instance profile, verifies SHA-256 before extraction, retrieves configuration privately, activates a release under `/opt/bloodlink`, verifies web health, then installs/enables/starts `bloodlink-worker.service`. Both services use the same protected runtime environment; absent transport configuration preserves direct delivery. It retains the previous release, configuration and both service states for rollback. Existing workers are stopped before the release/environment switch. If either service fails during activation, it restores the previous services and their active/enabled states. If safe rollback fails, it retains protected backups and reports the recovery path rather than deleting them. A rerun validates before replacing a running release and installs no new packages.
+
+The existing production v8 embedded User Data is unchanged by this local implementation. The artifact deployment helper patches only artifact references: applying the updated bootstrap to an actual numeric Launch Template version remains a separate approved configuration change. Preserve all real artifact/configuration references and unrelated launch settings. New artifact metadata records `workerEnabledByDefault:true` for the updated bootstrap; validators continue accepting legacy `false` metadata. Neither flag proves that a live template uses the updated bootstrap.
 
 The standalone entry point is:
 
@@ -211,7 +213,9 @@ The systemd unit supplies those values and production mode without an interactiv
 
 The worker polls PostgreSQL for pending in-app alerts and email outbox jobs. Email claims use row locks, leases, claim tokens and stable provider idempotency keys; in-app delivery updates pending rows. These controls support overlapping workers, but do not provide a shared Resend request-rate limiter or remove polling/connection overhead. Each Node process has a pool of up to four PostgreSQL connections.
 
-Run one separately managed worker initially, with the same release and runtime settings as the web service. The provided worker unit is a template and is **not enabled on each web ASG instance**. A dedicated EC2 worker needs the same private release/configuration connectivity, working database access and provider connectivity when email is enabled. After deploying that release there, install the template as `bloodlink-worker.service`, reload systemd and explicitly enable/start it. Watch logs and verify in-app delivery before enabling live email. Size and scale workers only after checking database and provider limits.
+Instances launched with the updated User Data automatically install and enable one main worker alongside the web service. The worker starts only after initial web health succeeds, runs as `bloodlink`, and is ordered after `bloodlink.service` on reboot. Its existing restart policy handles process exits. The default transport is still direct; SQS requires the reviewed runtime configuration and completed canary. Legacy templates still require their separately managed worker until their User Data is explicitly updated.
+
+An enabled/active service proves process startup, not database, queue or provider readiness; verify safe worker outcomes and the SQS canary. Review database/provider limits before increasing ASG capacity because each replacement starts its own worker. Direct backlog drainage during the SQS transition remains a separately managed temporary service and must be handed off on replacement as described in [NOTIFICATION-QUEUE.md](NOTIFICATION-QUEUE.md).
 
 ## Logs, verification and rollback
 

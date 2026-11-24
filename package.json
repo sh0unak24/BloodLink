@@ -16,6 +16,9 @@
     "test:ci": "node scripts/ci-test.mjs"
   },
   "dependencies": {
+    "@aws-sdk/client-secrets-manager": "3.1175.0",
+    "@aws-sdk/client-sqs": "3.1175.0",
+    "@smithy/node-http-handler": "4.14.2",
     "next": "^15.5.0",
     "pg": "^8.16.0",
     "react": "^19.0.0",

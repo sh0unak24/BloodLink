@@ -13,7 +13,7 @@ async function minimalSource(root){
  for(const name of ['package.json','package-lock.json','next.config.mjs','app/page.js','components/Panel.jsx','lib/db.mjs','scripts/worker.mjs','deploy/aws/render-runtime.py','deploy/aws/bloodlink-worker.service.template'])await put(root,name);
 }
 async function minimalRuntime(root){
- for(const name of ['server.js','package.json','.next/BUILD_ID','.next/static/chunks/app.js','scripts/worker.mjs','lib/db.mjs','node_modules/pg/package.json','node_modules/resend/package.json','deploy/aws/render-runtime.py'])await put(root,name);
+ for(const name of ['server.js','package.json','.next/BUILD_ID','.next/static/chunks/app.js','scripts/worker.mjs','lib/db.mjs','node_modules/pg/package.json','node_modules/resend/package.json','deploy/aws/render-runtime.py','deploy/aws/bloodlink-worker.service.template'])await put(root,name);
 }
 
 test('AWS runtime paths reject credentials, traversal, control characters and foreign path syntax',()=>{
@@ -49,10 +49,16 @@ test('runtime audit refuses secret files, build traces, symlinks and non-Linux n
  await fs.symlink('server.js',path.join(runtime,'linked-server.js'));await assert.rejects(()=>auditRuntime(runtime),/regular files/);
 }));
 
-test('worker tracing includes the raw Resend SDK and all required local modules',async()=>{
+test('runtime audit refuses a release missing the separately installed worker service template',async()=>fixture(async directory=>{
+ const runtime=path.join(directory,'runtime');await minimalRuntime(runtime);
+ await fs.unlink(path.join(runtime,'deploy/aws/bloodlink-worker.service.template'));
+ await assert.rejects(()=>auditRuntime(runtime),/Required runtime content is missing: deploy\/aws\/bloodlink-worker\.service\.template/);
+}));
+
+test('worker tracing includes the raw Resend/SQS SDKs and all required local modules',async()=>{
  const source=path.resolve(new URL('../',import.meta.url).pathname);
  const trace=await traceWorker(source);
- for(const name of ['scripts/worker.mjs','lib/db.mjs','lib/resend-email.mjs','node_modules/resend/dist/index.mjs','node_modules/resend/package.json','node_modules/pg/package.json'])assert.ok(trace.fileList.has(name),name+' must be included');
+ for(const name of ['scripts/worker.mjs','lib/db.mjs','lib/notification-outbox-schema.mjs','lib/sqs-outbox-publisher.mjs','lib/resend-email.mjs','node_modules/resend/dist/index.mjs','node_modules/resend/package.json','node_modules/pg/package.json','node_modules/@aws-sdk/client-sqs/package.json','node_modules/@smithy/node-http-handler/package.json'])assert.ok(trace.fileList.has(name),name+' must be included');
  assert.deepEqual(unexpectedTraceWarnings(trace.warnings),[]);
  assert.equal(unexpectedTraceWarnings([Error('Failed to resolve dependency "required-missing-module"')]).length,1);
 });
@@ -80,6 +86,7 @@ test('artifact metadata identifies the exact archive, commit, CPU and Node targe
  const sha='a'.repeat(40),archive=path.join(directory,'bloodlink-'+sha+'.tar.gz'),content=Buffer.from('fixed archive fixture');await fs.writeFile(archive,content);
  const metadata=await writeMetadata(archive,sha,'1700000000');
  assert.equal(metadata.gitCommit,sha);assert.equal(metadata.nodeMajor,22);assert.equal(metadata.architecture,'x64');assert.equal(metadata.operatingSystem,'Amazon Linux 2023');
+ assert.equal(metadata.workerEnabledByDefault,true,'New releases describe automatic worker startup in the updated User Data.');
  assert.equal(metadata.sha256,createHash('sha256').update(content).digest('hex'));assert.equal(metadata.sourceDateEpoch,1700000000);
  assert.equal(await fs.readFile(archive+'.sha256','utf8'),metadata.sha256+'  '+path.basename(archive)+'\n');
  assert.deepEqual(JSON.parse(await fs.readFile(path.join(directory,'bloodlink-'+sha+'.metadata.json'),'utf8')),metadata);

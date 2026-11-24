@@ -149,7 +149,7 @@ test('release publication refuses malformed metadata before requesting instance 
  const commit='a'.repeat(40),filename='bloodlink-'+commit+'.tar.gz',bytes=Buffer.from('release fixture'),checksum=createHash('sha256').update(bytes).digest('hex');
  await put(directory,filename,bytes);await put(directory,filename+'.sha256',checksum+'  '+filename+'\n');
  const valid={schemaVersion:1,service:'bloodlink',gitCommit:commit,artifact:filename,sha256:checksum,sourceDateEpoch:1700000000,platform:'linux',architecture:'x64',operatingSystem:'Amazon Linux 2023',nodeMajor:22,builderNodeVersion:'22.23.4',builderGlibcVersion:'2.34',healthPath:'/health',workerIncluded:true,workerEnabledByDefault:false};
- for(const metadata of [null,[],{...valid,service:'other'},{...valid,gitCommit:'b'.repeat(40)},{...valid,unexpectedSecret:'fixture-value'},{...valid,architecture:'arm64'}]){
+ for(const metadata of [null,[],{...valid,service:'other'},{...valid,gitCommit:'b'.repeat(40)},{...valid,unexpectedSecret:'fixture-value'},{...valid,architecture:'arm64'},{...valid,workerEnabledByDefault:'false'},{...valid,workerEnabledByDefault:1}]){
   await put(directory,'bloodlink-'+commit+'.metadata.json',JSON.stringify(metadata));
   await assert.rejects(()=>publishRelease({directory,commit}),/metadata/);
  }
@@ -188,16 +188,20 @@ test('source upload uses only versioned conditional temporary-source writes and 
  }finally{for(const [key,value] of Object.entries(saved)){if(value===undefined)delete process.env[key];else process.env[key]=value;}}
 }));
 
-test('release publishing uses only the mocked EC2 role and conditionally creates the three User Data-compatible release objects',async()=>fixture(async directory=>{
+test('release publishing accepts legacy and automatic-worker metadata with only mocked EC2 conditional writes',async()=>fixture(async directory=>{
  const commit='a'.repeat(40),filename='bloodlink-'+commit+'.tar.gz',content=Buffer.from('release fixture'),checksum=createHash('sha256').update(content).digest('hex'),mock=await fakeS3(directory);
  await put(directory,filename,content);await put(directory,filename+'.sha256',checksum+'  '+filename+'\n');
- await put(directory,'bloodlink-'+commit+'.metadata.json',JSON.stringify({schemaVersion:1,service:'bloodlink',gitCommit:commit,artifact:filename,sha256:checksum,sourceDateEpoch:1700000000,platform:'linux',architecture:'x64',operatingSystem:'Amazon Linux 2023',nodeMajor:22,builderNodeVersion:'22.23.4',builderGlibcVersion:'2.34',healthPath:'/health',workerIncluded:true,workerEnabledByDefault:false}));
+ const metadata={schemaVersion:1,service:'bloodlink',gitCommit:commit,artifact:filename,sha256:checksum,sourceDateEpoch:1700000000,platform:'linux',architecture:'x64',operatingSystem:'Amazon Linux 2023',nodeMajor:22,builderNodeVersion:'22.23.4',builderGlibcVersion:'2.34',healthPath:'/health',workerIncluded:true};
  // Isolated process: simulate only the platform/metadata service and AWS CLI.
  // Neither real instance metadata nor AWS is contacted by this test.
  const code=`import fs from 'node:fs/promises';const read=fs.readFile.bind(fs);fs.readFile=async(file,...args)=>file==='/etc/os-release'?'ID="amzn"\\nVERSION_ID="2023"\\n':read(file,...args);Object.defineProperty(process,'platform',{value:'linux'});Object.defineProperty(process,'arch',{value:'x64'});Object.defineProperty(process.versions,'node',{value:'22.23.4'});globalThis.fetch=async url=>{if(url==='http://169.254.169.254/latest/api/token')return new Response('fixture-token');if(url==='http://169.254.169.254/latest/meta-data/iam/security-credentials/')return new Response('fixture-build-role');throw Error('Unexpected network call');};const {publishRelease}=await import(process.argv[1]);console.log(JSON.stringify(await publishRelease({directory:process.argv[2],commit:process.argv[3]})));`;
+ for(const workerEnabledByDefault of [false,true]){
+ await fs.writeFile(mock.log,'');
+ await put(directory,'bloodlink-'+commit+'.metadata.json',JSON.stringify({...metadata,workerEnabledByDefault}));
  const result=await execute(process.execPath,['--input-type=module','-e',code,new URL('./manual-aws.mjs',import.meta.url).href,directory,commit],{env:{...process.env,PATH:mock.bin+path.delimiter+process.env.PATH,S3_CALL_LOG:mock.log,S3_VERSIONING:'Enabled',AWS_ACCESS_KEY_ID:'fixture-static-key',AWS_SECRET_ACCESS_KEY:'fixture-static-secret',AWS_PROFILE:'fixture-profile'}});
  const receipt=JSON.parse(result.stdout),calls=(await fs.readFile(mock.log,'utf8')).trim().split('\n').map(JSON.parse);assert.equal(calls.length,4);assert.equal(receipt.sha256,checksum);assert.equal(receipt.noInstancesChanged,true);
  for(const call of calls){assert.equal(call.staticKeyPresent,false);assert.equal(call.profile,null);assert.equal(call.credentialsFile,'/dev/null');assert.equal(call.metadataEndpoint,'http://169.254.169.254');}
  for(const {args} of calls.slice(1)){assert.equal(args[1],'put-object');assert.ok(args[args.indexOf('--key')+1].startsWith('releases/'+commit+'/'));assert.equal(args[args.indexOf('--if-none-match')+1],'*');}
  assert.equal(receipt.uploaded.archive.key,'releases/'+commit+'/'+filename);assert.ok(receipt.uploaded.archive.versionId);assert.equal(receipt.uploaded.archive.sha256,checksum);
+ }
 }));

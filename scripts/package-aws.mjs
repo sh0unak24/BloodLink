@@ -95,7 +95,7 @@ export async function auditRuntime(directory){
   }
  }
  await walk(root);
- for(const required of ['server.js','package.json','.next/BUILD_ID','.next/static','scripts/worker.mjs','lib/db.mjs','node_modules/pg/package.json','node_modules/resend/package.json','deploy/aws/render-runtime.py'])if(!await exists(path.join(root,required)))throw Error('Required runtime content is missing: '+required);
+ for(const required of ['server.js','package.json','.next/BUILD_ID','.next/static','scripts/worker.mjs','lib/db.mjs','node_modules/pg/package.json','node_modules/resend/package.json','deploy/aws/render-runtime.py','deploy/aws/bloodlink-worker.service.template'])if(!await exists(path.join(root,required)))throw Error('Required runtime content is missing: '+required);
  return {files};
 }
 export async function smokeRuntime(directory){
@@ -130,7 +130,7 @@ async function sha256(file){const hash=createHash('sha256');for await(const chun
 export async function writeMetadata(archive,sha,epoch){
  if(!/^[a-f0-9]{40}$/.test(sha)||!/^\d+$/.test(String(epoch)))throw Error('A full Git commit SHA and SOURCE_DATE_EPOCH are required.');
  const checksum=await sha256(archive),filename=path.basename(archive),report=process.report.getReport().header;
- const metadata={schemaVersion:1,service:'bloodlink',gitCommit:sha,artifact:filename,sha256:checksum,sourceDateEpoch:Number(epoch),platform:'linux',architecture:'x64',operatingSystem:'Amazon Linux 2023',nodeMajor:22,builderNodeVersion:process.versions.node,builderGlibcVersion:report.glibcVersionRuntime||null,healthPath:'/health',workerIncluded:true,workerEnabledByDefault:false};
+ const metadata={schemaVersion:1,service:'bloodlink',gitCommit:sha,artifact:filename,sha256:checksum,sourceDateEpoch:Number(epoch),platform:'linux',architecture:'x64',operatingSystem:'Amazon Linux 2023',nodeMajor:22,builderNodeVersion:process.versions.node,builderGlibcVersion:report.glibcVersionRuntime||null,healthPath:'/health',workerIncluded:true,workerEnabledByDefault:true};
  await fs.writeFile(archive+'.sha256',checksum+'  '+filename+'\n');
  await fs.writeFile(path.join(path.dirname(archive),'bloodlink-'+sha+'.metadata.json'),JSON.stringify(metadata,null,2)+'\n');
  return metadata;

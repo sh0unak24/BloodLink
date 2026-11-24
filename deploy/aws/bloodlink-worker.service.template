@@ -1,11 +1,10 @@
-# Optional: install as /etc/systemd/system/bloodlink-worker.service only after
-# database connectivity is available, plus Resend when email is enabled.
-# User Data does not enable this service.
+# User Data installs/enables this service after configuration and web health pass.
+# Missing transport configuration preserves direct delivery; SQS remains opt-in.
 # The custom AMI must provide Node.js 22 at /usr/bin/node.
 [Unit]
 Description=BloodLink notification worker
 Wants=network-online.target
-After=network-online.target
+After=network-online.target bloodlink.service
 ConditionPathExists=/opt/bloodlink/current/scripts/worker.mjs
 ConditionPathExists=/opt/bloodlink/shared/runtime.env
 StartLimitIntervalSec=300

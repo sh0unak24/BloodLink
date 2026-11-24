@@ -1,0 +1,9 @@
+{
+  "FunctionName": "bloodlink-notification-worker",
+  "EventSourceArn": "arn:aws:sqs:ap-southeast-2:753974371855:bloodlink-jobs",
+  "Enabled": false,
+  "BatchSize": 1,
+  "MaximumBatchingWindowInSeconds": 0,
+  "FunctionResponseTypes": ["ReportBatchItemFailures"],
+  "ScalingConfig": {"MaximumConcurrency": 2}
+}

@@ -1,0 +1,23 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ConsumeOnlyBloodLinkJobs",
+      "Effect": "Allow",
+      "Action": ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"],
+      "Resource": "arn:aws:sqs:ap-southeast-2:753974371855:bloodlink-jobs"
+    },
+    {
+      "Sid": "ReadRuntimeDatabaseAndResendSecrets",
+      "Effect": "Allow",
+      "Action": "secretsmanager:GetSecretValue",
+      "Resource": ["REPLACE_WITH_VERIFIED_RESEND_SECRET_ARN", "REPLACE_WITH_VERIFIED_RUNTIME_SECRET_ARN"]
+    },
+    {
+      "Sid": "WriteExistingNotificationLogGroup",
+      "Effect": "Allow",
+      "Action": ["logs:CreateLogStream", "logs:PutLogEvents"],
+      "Resource": "arn:aws:logs:ap-southeast-2:753974371855:log-group:/aws/lambda/bloodlink-notification-worker:log-stream:*"
+    }
+  ]
+}

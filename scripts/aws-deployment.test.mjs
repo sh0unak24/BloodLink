@@ -183,6 +183,14 @@ test('release validation binds archive, exact checksum line and target metadata 
  await fs.appendFile(expected.archive,'tamper');await assert.rejects(()=>validateRelease(root,commit),/checksum/);
 }));
 
+test('release validation accepts legacy and automatic-worker metadata without changing archive identity',async()=>fixture(async root=>{
+ const {metadata,metadataFile,sha256}=await releaseFixture(root);
+ for(const workerEnabledByDefault of [false,true]){
+  await fs.writeFile(metadataFile,JSON.stringify({...metadata,workerEnabledByDefault}));
+  assert.equal((await validateRelease(root,commit)).sha256,sha256);
+ }
+}));
+
 test('publication refuses files changed after validation before making an S3 write',async()=>fixture(async root=>{
  await releaseFixture(root);const release=await validateRelease(root,commit);await fs.appendFile(release.files.archive,'changed-after-verification');let calls=0;
  await assert.rejects(()=>uploadImmutableRelease({release,commit,config,aws:async()=>{calls++;throw Error('No AWS call expected');}}),/changed after validation/);
@@ -191,7 +199,7 @@ test('publication refuses files changed after validation before making an S3 wri
 
 test('release validation rejects foreign metadata, unexpected fields and malformed JSON',async()=>fixture(async root=>{
  const {metadata,metadataFile}=await releaseFixture(root);
- for(const value of [null,[],{...metadata,gitCommit:'b'.repeat(40)},{...metadata,architecture:'arm64'},{...metadata,nodeMajor:24},{...metadata,platform:'darwin'},{...metadata,operatingSystem:'Ubuntu'},{...metadata,sha256:oldDigest},{...metadata,artifact:'other.tar.gz'},{...metadata,healthPath:'/other'},{...metadata,workerEnabledByDefault:true},{...metadata,unapproved:'fixture'},'{malformed']){
+ for(const value of [null,[],{...metadata,gitCommit:'b'.repeat(40)},{...metadata,architecture:'arm64'},{...metadata,nodeMajor:24},{...metadata,platform:'darwin'},{...metadata,operatingSystem:'Ubuntu'},{...metadata,sha256:oldDigest},{...metadata,artifact:'other.tar.gz'},{...metadata,healthPath:'/other'},{...metadata,workerEnabledByDefault:'false'},{...metadata,workerEnabledByDefault:null},{...metadata,workerEnabledByDefault:1},{...metadata,unapproved:'fixture'},'{malformed']){
   await fs.writeFile(metadataFile,typeof value==='string'?value:JSON.stringify(value));await assert.rejects(()=>validateRelease(root,commit),/metadata/);
  }
 }));

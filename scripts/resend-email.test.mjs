@@ -22,6 +22,41 @@ test('enabled delivery requires configuration and a safe application URL',()=>{
  assert.throws(()=>getEmailConfig({...live,RESEND_FROM:''}),EmailConfigurationError);
  assert.throws(()=>getEmailConfig({...live,BLOODLINK_APP_URL:'http://127.0.0.1:3000'}),EmailConfigurationError);
 });
+test('snapshot preparation does not require or read the sending key, while actual delivery still requires it',async()=>{
+ const values={...env};Object.defineProperty(values,'RESEND_API_KEY',{get(){assert.fail('Web snapshot preparation must not read the sending key');}});
+ assert.equal(prepareDonorAlert(job,{env:values}).mode,'test');
+ await assert.rejects(()=>sendDonorAlert(job,{env:{...env,RESEND_API_KEY:''},client:mockClient()}),EmailConfigurationError);
+});
+test('unsafe Resend SDK debug configuration is rejected before delivery but does not affect credential-free snapshots',async()=>{
+ const previous=process.env.RESEND_DEBUG;
+ try{
+  process.env.RESEND_DEBUG='true';
+  assert.throws(()=>getEmailConfig(env),error=>error instanceof EmailConfigurationError&&error.code==='unsafe_resend_debug');
+  const snapshotEnv={...env};Object.defineProperty(snapshotEnv,'RESEND_DEBUG',{get(){assert.fail('Snapshot preparation must not inspect SDK debug settings');}});
+  assert.equal(prepareDonorAlert(job,{env:snapshotEnv}).mode,'test');
+  await assert.rejects(()=>sendDonorAlert(job,{env,client:mockClient()}),error=>error instanceof EmailConfigurationError&&error.code==='unsafe_resend_debug');
+ }finally{if(previous===undefined)delete process.env.RESEND_DEBUG;else process.env.RESEND_DEBUG=previous;}
+ for(const value of ['true','TRUE',' true '])assert.throws(()=>getEmailConfig({...env,RESEND_DEBUG:value}),error=>error instanceof EmailConfigurationError&&error.code==='unsafe_resend_debug');
+});
+test('actual Resend SDK responses cannot leak provider diagnostics through debug logging',async()=>{
+ const previousDebug=process.env.RESEND_DEBUG,previousFetch=globalThis.fetch,previousError=console.error,logs=[];
+ let requests=0;
+ const privateMessage='Rejected fixture-private-address@example.test token=fixture-secret';
+ try{
+  console.error=(...values)=>logs.push(values);
+  globalThis.fetch=async()=>{requests++;return new Response(JSON.stringify({name:'validation_error',statusCode:422,message:privateMessage}),{status:422});};
+  process.env.RESEND_DEBUG='true';
+  await assert.rejects(()=>sendDonorAlert(job,{env}),error=>error instanceof EmailConfigurationError&&error.code==='unsafe_resend_debug');
+  assert.equal(requests,0,'unsafe SDK logging is refused before making a provider request');
+  process.env.RESEND_DEBUG='false';
+  await assert.rejects(()=>sendDonorAlert(job,{env}),error=>isError(error,'validation_error',false)&&!error.message.includes(privateMessage));
+  assert.equal(requests,1,'exercise the installed SDK with an injected fetch response');
+  assert.deepEqual(logs,[]);
+ }finally{
+  globalThis.fetch=previousFetch;console.error=previousError;
+  if(previousDebug===undefined)delete process.env.RESEND_DEBUG;else process.env.RESEND_DEBUG=previousDebug;
+ }
+});
 test('test mode overrides donor addresses and permits only delivered Resend test destinations',async()=>{
  for(const to of ['delivered@resend.dev','delivered+donor_12-check@resend.dev']){
   const client=mockClient();await sendDonorAlert(job,{env:{...env,RESEND_TEST_TO:to,RESEND_FROM:'Ignored <not-owned@gmail.com>'},client});

@@ -28,7 +28,7 @@ test('email outbox keeps payloads stable and recovers safely without touching ap
  async function row(notificationId){return (await isolated.query('SELECT * FROM bloodlink.notification_emails WHERE notification_id=$1',[notificationId])).rows[0];}
  try{
   await pool.query(`CREATE SCHEMA "${schema}"`);created=true;
-  for(const table of ['accounts','donors','requests','notifications','notification_emails'])await pool.query(`CREATE TABLE "${schema}".${table} (LIKE bloodlink.${table} INCLUDING ALL)`);
+  for(const table of ['accounts','donors','requests','notifications','notification_emails','notification_email_publications'])await pool.query(`CREATE TABLE "${schema}".${table} (LIKE bloodlink.${table} INCLUDING ALL)`);
 
   const first=await fixture(),second=await fixture();let claimed,snapshot;
   await t.test('off mode does not queue or send; enabled mode queues once',async()=>{
@@ -41,16 +41,17 @@ test('email outbox keeps payloads stable and recovers safely without touching ap
    assert.deepEqual(snapshot.to,['delivered@resend.dev']);
    assert.ok(!JSON.stringify(snapshot).includes('re_test_only_not_a_real_key'));
   });
-  await t.test('invalid email configuration does not reject a blood-request transaction',async()=>{
+  await t.test('invalid email configuration persists an observable failed job without rejecting a blood request',async()=>{
    const connection=await isolated.connect();let preserved;
    try{
     await connection.query('BEGIN');preserved=await fixture(connection);
-    assert.equal(await queueNotificationEmails(connection,[preserved.notificationId],{...env,RESEND_API_KEY:''}),0);
+    assert.equal(await queueNotificationEmails(connection,[preserved.notificationId],{...env,RESEND_DONOR_ALERT_TEMPLATE_ID:''}),1);
     await connection.query('COMMIT');
    }catch(error){await connection.query('ROLLBACK');throw error;}finally{connection.release();}
    assert.equal((await isolated.query('SELECT id FROM bloodlink.requests WHERE id=$1',[preserved.requestId])).rowCount,1);
    assert.equal((await isolated.query('SELECT status FROM bloodlink.notifications WHERE id=$1',[preserved.notificationId])).rows[0].status,'delivered');
-   assert.equal(await row(preserved.notificationId),undefined);
+   assert.equal((await row(preserved.notificationId)).status,'failed');
+   assert.equal((await row(preserved.notificationId)).last_error_code,'missing_resend_donor_alert_template_id');
   });
   await t.test('rolling back request creation also rolls back its outbox job',async()=>{
    const connection=await isolated.connect();let rolledBack;

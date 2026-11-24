@@ -17,18 +17,28 @@ umask 027
 APP_ROOT='/opt/bloodlink'
 NODE_BIN='/usr/bin/node'
 SERVICE_FILE='/etc/systemd/system/bloodlink.service'
+WORKER_SERVICE_FILE='/etc/systemd/system/bloodlink-worker.service'
 WORK_DIR=''
 ACTIVATED=0
 PREVIOUS_CURRENT=''
 PREVIOUS_ACTIVE=0
 PREVIOUS_ENABLED=0
+PREVIOUS_WORKER_ACTIVE=0
+PREVIOUS_WORKER_ENABLED=0
 FAILED_LINE=0
 
 log(){ printf '[bloodlink-bootstrap] %s\n' "$*"; }
 rollback(){
   local ok=0
-  log 'Activation failed; restoring the previous web release and configuration.'
-  systemctl stop bloodlink.service || ok=1
+  log 'Activation failed; restoring the previous release, configuration and services.'
+  if [[ -f "$WORKER_SERVICE_FILE" ]] || (( PREVIOUS_WORKER_ACTIVE || PREVIOUS_WORKER_ENABLED )); then
+    systemctl stop bloodlink-worker.service || return 1
+    systemctl disable bloodlink-worker.service >/dev/null 2>&1 || return 1
+  fi
+  if [[ -f "$SERVICE_FILE" ]] || (( PREVIOUS_ACTIVE || PREVIOUS_ENABLED )); then
+    systemctl stop bloodlink.service || return 1
+    systemctl disable bloodlink.service >/dev/null 2>&1 || return 1
+  fi
   if [[ -n "$PREVIOUS_CURRENT" ]]; then
     ln -s "$PREVIOUS_CURRENT" "$WORK_DIR/rollback-current" && mv -Tf "$WORK_DIR/rollback-current" "$APP_ROOT/current" || ok=1
   elif [[ -L "$APP_ROOT/current" ]]; then
@@ -44,9 +54,18 @@ rollback(){
   else
     rm -f -- "$SERVICE_FILE" || ok=1
   fi
-  systemctl daemon-reload || ok=1
-  if (( PREVIOUS_ENABLED )); then systemctl enable bloodlink.service || ok=1; else systemctl disable bloodlink.service >/dev/null 2>&1 || true; fi
-  if (( PREVIOUS_ACTIVE )); then systemctl start bloodlink.service || ok=1; fi
+  if [[ -f "$WORK_DIR/previous.worker.service" ]]; then
+    install -m 0644 -o root -g root "$WORK_DIR/previous.worker.service" "$WORKER_SERVICE_FILE" || ok=1
+  else
+    rm -f -- "$WORKER_SERVICE_FILE" || ok=1
+  fi
+  (( ok == 0 )) || return 1
+  systemctl daemon-reload || return 1
+  if (( PREVIOUS_ENABLED )); then systemctl enable bloodlink.service || ok=1; fi
+  if (( PREVIOUS_WORKER_ENABLED )); then systemctl enable bloodlink-worker.service || ok=1; fi
+  (( ok == 0 )) || return 1
+  if (( PREVIOUS_ACTIVE )); then systemctl start bloodlink.service || return 1; fi
+  if (( PREVIOUS_WORKER_ACTIVE )); then systemctl start bloodlink-worker.service || return 1; fi
   return "$ok"
 }
 finish(){
@@ -55,7 +74,7 @@ finish(){
   set +e
   if (( status != 0 )); then
     log "Bootstrap failed near line ${FAILED_LINE}; inspect this log and the service journal."
-    if (( ACTIVATED )); then rollback || log 'Rollback needs operator attention.'; else log 'The existing web service was not changed.'; fi
+    if (( ACTIVATED )); then rollback || { log "Rollback needs operator attention; private recovery files retained: $WORK_DIR"; WORK_DIR=''; }; else log 'The existing web service was not changed.'; fi
   fi
   if [[ -n "$WORK_DIR" && "$WORK_DIR" == "$APP_ROOT"/.bootstrap.* && -d "$WORK_DIR" ]]; then rm -rf -- "$WORK_DIR"; fi
   exit "$status"
@@ -103,11 +122,15 @@ if [[ -L "$APP_ROOT/current" ]]; then
   PREVIOUS_CURRENT="$(readlink -f "$APP_ROOT/current")"
   [[ "$PREVIOUS_CURRENT" =~ ^/opt/bloodlink/releases/[a-f0-9]{64}$ && -d "$PREVIOUS_CURRENT" ]] || { log 'The existing release symlink is invalid.'; exit 1; }
 fi
-[[ ! -L "$APP_ROOT/shared/runtime.env" && ! -L "$SERVICE_FILE" ]] || { log 'Unexpected runtime configuration or service symlink.'; exit 1; }
+[[ ! -L "$APP_ROOT/shared/runtime.env" && ! -L "$SERVICE_FILE" && ! -L "$WORKER_SERVICE_FILE" ]] || { log 'Unexpected runtime configuration or service symlink.'; exit 1; }
+[[ ! -e "$WORKER_SERVICE_FILE" || -f "$WORKER_SERVICE_FILE" ]] || { log 'The worker unit path must be a regular file.'; exit 1; }
 if [[ -f "$APP_ROOT/shared/runtime.env" ]]; then install -m 0600 "$APP_ROOT/shared/runtime.env" "$WORK_DIR/previous.env"; fi
 if [[ -f "$SERVICE_FILE" ]]; then install -m 0600 "$SERVICE_FILE" "$WORK_DIR/previous.service"; fi
+if [[ -f "$WORKER_SERVICE_FILE" ]]; then install -m 0600 "$WORKER_SERVICE_FILE" "$WORK_DIR/previous.worker.service"; fi
 if systemctl is-active --quiet bloodlink.service; then PREVIOUS_ACTIVE=1; fi
 if systemctl is-enabled --quiet bloodlink.service; then PREVIOUS_ENABLED=1; fi
+if systemctl is-active --quiet bloodlink-worker.service; then PREVIOUS_WORKER_ACTIVE=1; fi
+if systemctl is-enabled --quiet bloodlink-worker.service; then PREVIOUS_WORKER_ENABLED=1; fi
 
 log 'Downloading the immutable application artifact through S3.'
 aws "${AWS_ARGS[@]}" s3api get-object --bucket "$ARTIFACT_BUCKET" --key "$ARTIFACT_KEY" --version-id "$ARTIFACT_VERSION_ID" "$WORK_DIR/application.tar.gz" >/dev/null
@@ -139,7 +162,7 @@ with tarfile.open(archive, 'r:gz') as source:
         with source.extractfile(member) as incoming, open(path, 'xb') as outgoing:
             shutil.copyfileobj(incoming, outgoing)
         os.chmod(path, 0o750 if member.mode & 0o111 else 0o640)
-for required in ('server.js', 'node_modules', '.next/static', 'lib', 'scripts/worker.mjs', 'deploy/aws/render-runtime.py'):
+for required in ('server.js', 'node_modules', '.next/static', 'lib', 'scripts/worker.mjs', 'deploy/aws/render-runtime.py', 'deploy/aws/bloodlink-worker.service.template'):
     if not root.joinpath(required).exists():
         raise SystemExit('Archive is missing a required runtime path.')
 PY
@@ -218,8 +241,10 @@ WantedBy=multi-user.target
 UNIT
 
 # All downloads, digest checks, extraction and configuration checks completed.
-# Retain the previous release/env/unit until the new web process is healthy.
+# Retain the previous state until both services are healthy; do not let an old
+# worker process claim jobs after changing its release/configuration underneath it.
 ACTIVATED=1
+if [[ -f "$WORKER_SERVICE_FILE" ]] || (( PREVIOUS_WORKER_ACTIVE || PREVIOUS_WORKER_ENABLED )); then systemctl stop bloodlink-worker.service; fi
 install -m 0640 -o root -g bloodlink "$WORK_DIR/runtime.env" "$APP_ROOT/shared/runtime.env.next"
 mv -Tf "$APP_ROOT/shared/runtime.env.next" "$APP_ROOT/shared/runtime.env"
 install -m 0644 -o root -g root "$WORK_DIR/bloodlink.service" "$SERVICE_FILE"
@@ -244,6 +269,11 @@ else:
 PY
 systemctl is-active --quiet bloodlink.service
 systemctl enable bloodlink.service
+install -m 0644 -o root -g root "$RELEASE/deploy/aws/bloodlink-worker.service.template" "$WORKER_SERVICE_FILE"
+systemctl daemon-reload
+systemctl enable bloodlink-worker.service
+systemctl restart bloodlink-worker.service
+systemctl is-enabled --quiet bloodlink-worker.service
+systemctl is-active --quiet bloodlink-worker.service
 ACTIVATED=0
-log 'BloodLink web service is healthy on port 3000 and enabled after reboot.'
-log 'The worker template was not installed or enabled. Configure its separate service deliberately.'
+log 'BloodLink web and notification worker services are active and enabled after reboot.'
