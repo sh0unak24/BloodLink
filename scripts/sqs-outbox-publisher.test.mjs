@@ -79,6 +79,7 @@ for(const transport of [undefined,'sqs'])for(const signal of ['SIGTERM','SIGINT'
    setTimeout:(callback,delay)=>{const id=++next;tasks.set(id,{callback,delay});return id;},
    clearTimeout:id=>tasks.delete(id)});
   const dependencies={
+   'node:fs':{realpathSync:value=>value},
    'node:url':{pathToFileURL},
    '../lib/db.mjs':{
     db:async()=>({}),

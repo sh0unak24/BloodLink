@@ -1,3 +1,4 @@
+import {realpathSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import {db,deliver,claimEmailJobs,isEmailJobCurrent,finishEmailJob} from '../lib/db.mjs';
 import {getEmailConfig,sendDonorAlert} from '../lib/resend-email.mjs';
@@ -63,4 +64,13 @@ export function startWorker(){
  process.once('SIGTERM',stop);process.once('SIGINT',stop);
 }
 
-if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)startWorker();
+function isEntryPoint(){
+ if(!process.argv[1])return false;
+ try{
+  return import.meta.url===pathToFileURL(realpathSync(process.argv[1])).href;
+ }catch{
+  return false;
+ }
+}
+
+if(isEntryPoint())startWorker();
