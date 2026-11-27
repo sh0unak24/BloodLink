@@ -4,6 +4,43 @@ BloodLink is a website that connects people looking for blood donors with willin
 
 BloodLink helps people make a connection. Blood donation, screening and compatibility checks take place at a hospital or blood centre.
 
+## System Architecture
+
+![BloodLink AWS architecture showing the web service, notification pipeline and deployment components](docs/images/aws-architecture.png)
+
+The diagram presents the architecture in **ap-southeast-2 (Sydney)**. Its VPC CIDR and EC2 instance count are illustrative, not verified production settings. SQS, S3, Lambda, Secrets Manager and CloudWatch are managed services outside the VPC network boundary, despite their placement in the illustration.
+
+| Component | Responsibility |
+| --- | --- |
+| **Route 53 and ACM** | Route 53 resolves the domain to the ALB. Clients then connect **directly to the ALB over HTTPS**; the ALB uses an ACM-managed certificate. DNS is not an HTTP proxy. |
+| **VPC and subnets** | The illustrated network spans public subnets in two Availability Zones, with security groups controlling access between the ALB and application instances. |
+| **ALB and EC2 Auto Scaling Group** | The ALB forwards requests to healthy targets on port 3000. The ASG maintains the configured instance capacity using a versioned Launch Template. |
+| **Next.js and background worker** | Separate **systemd** services run the website/API and notification worker on EC2. The worker processes in-app alerts and, depending on configuration, direct email or SQS publication. |
+| **SQS and Dead Letter Queue** | The outbox publisher sends notification identifiers to `bloodlink-jobs`. Repeatedly unsuccessful queue processing can move messages to `bloodlink-jobs-dlq` for investigation. |
+| **Lambda notification worker** | An event source mapping polls SQS and invokes the consumer, which loads persisted notification data and records delivery outcomes. |
+| **Neon PostgreSQL and PostGIS** | Stores accounts, sessions, requests, donation progress and the transactional outbox; PostGIS performs the 10 km radius search. Neon is external to the application VPC. |
+| **Resend** | Sends donor-request emails using a hosted template and stable idempotency keys. Provider acceptance is distinct from inbox delivery. |
+| **S3** | Stores private, versioned application release artifacts used by EC2 bootstrap and rollback. |
+| **Secrets Manager, IAM, CloudWatch and Systems Manager** | Provide runtime secrets, scoped AWS permissions, monitoring/logging and instance administration respectively. |
+
+### Request and notification workflows
+
+- **Synchronous web requests:** DNS resolution → client HTTPS connection to ALB → Next.js → PostgreSQL → HTTP response. Creating a request commits matching notifications and email outbox records in the same database transaction; the response does not wait for email delivery.
+- **Asynchronous notifications:** the worker processes durable jobs after commit. In the illustrated SQS mode, the publisher sends identifier-only messages → Lambda consumes them → Resend handles email delivery. Direct email remains the default transport; the diagram does not establish that production SQS cutover is complete.
+
+### Deployment Architecture
+
+Production deployments are **manually initiated and require interactive approval**. GitHub Actions runs CI and artifact checks; it does not deploy to AWS.
+
+1. Build a clean committed checkout in a Docker-based **Amazon Linux 2023, Linux AMD64, Node.js 22** environment.
+2. Package the standalone application and worker with release metadata and a **SHA-256 checksum**; validate the archive before publication.
+3. Publish immutable commit-based release files to versioned **S3**, recording the archive's object VersionId and checksum.
+4. Create a numeric **Launch Template version** that preserves existing settings while updating the artifact references, then select it for the ASG.
+5. Perform a monitored **ASG instance refresh**, checking replacement instance and ALB target health. The deployment helper blocks rollout when desired capacity is zero.
+6. **EC2 bootstrap** downloads the pinned artifact, verifies SHA-256, loads protected runtime configuration from Secrets Manager and initializes the web and worker systemd services.
+
+See the [AWS deployment guide](deploy/aws/README.md), [manual build instructions](deploy/aws/MANUAL-BUILD.md) and [notification queue runbook](deploy/aws/NOTIFICATION-QUEUE.md) for release, configuration and recovery procedures.
+
 ## How it works
 
 1. **A donor creates an account.** They enter their blood group, contact number, city and locality, and agree to receive donor alerts. They can save their location during signup or add it later in Settings. Nearby alerts start once a location is saved.
@@ -90,7 +127,7 @@ Requesters manage their requests at **/requester** after signing in. Requests be
 | --- | --- |
 | Website and API | Next.js and React |
 | Database and radius search | PostgreSQL with PostGIS, currently hosted on Neon |
-| Donor notifications | A Node.js worker that processes jobs stored in PostgreSQL |
+| Donor notifications | PostgreSQL transactional outbox with a Node.js worker; optional SQS/Lambda email delivery |
 | Donor-request emails | Resend, using a hosted email template |
 | Styling | CSS with a shared beige, sage grey and burgundy theme |
 
@@ -227,7 +264,7 @@ For private EC2/ASG deployment without startup internet access, use [the AWS dep
 
 ## Continuous integration
 
-GitHub Actions runs **BloodLink CI** for pull requests targeting `main`, pushes to `main`, and manual runs from the repository's **Actions** tab.
+GitHub Actions runs **BloodLink CI** for pull requests and pushes to `main` and `production-readiness`, and manual runs from the repository's **Actions** tab.
 
 The pipeline:
 
@@ -243,7 +280,7 @@ The workflow lives in **.github/workflows/ci.yml**. It uses a read-only reposito
 
 For an equivalent local run, build the app and run `npm run test:ci` with an explicit `DATABASE_URL` for a disposable local database named **bloodlink_ci**. The database must have PostGIS available. The runner starts its own production server on port 3000; set `CI_PORT` if that port is occupied. It deliberately refuses remote database hosts and other database names, and never loads `.env.local` as its test configuration.
 
-After the first successful GitHub run, **Build and test** can be selected as a required status check in the repository's branch protection settings. CI reports failures; merge blocking depends on that setting. Automated deployment is not configured yet, as agreed. It can be added when hosting is ready.
+After the first successful GitHub run, **Build and test** can be selected as a required status check in the repository's branch protection settings. CI reports failures; merge blocking depends on that setting. The separate **BloodLink AWS artifact CI** workflow validates and packages compatible Linux releases. Production publication and deployment remain manually approved operations; neither workflow deploys automatically.
 
 ## Current limitations
 
